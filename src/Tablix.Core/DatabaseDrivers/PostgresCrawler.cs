@@ -209,7 +209,7 @@ namespace Tablix.Core.DatabaseDrivers
 
             using (NpgsqlCommand command = new NpgsqlCommand(
                 "SELECT column_name, data_type, is_nullable, column_default, character_maximum_length "
-                + "FROM information_schema.columns WHERE table_schema = @schema AND table_name = @table",
+                + "FROM information_schema.columns WHERE table_schema = @schema AND table_name = @table ORDER BY ordinal_position",
                 connection))
             {
                 command.Parameters.AddWithValue("@schema", schema);
@@ -243,8 +243,8 @@ namespace Tablix.Core.DatabaseDrivers
             using (NpgsqlCommand command = new NpgsqlCommand(
                 "SELECT kcu.column_name "
                 + "FROM information_schema.table_constraints tc "
-                + "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
-                + "WHERE tc.table_schema = @schema AND tc.table_name = @table AND tc.constraint_type = 'PRIMARY KEY'",
+                + "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name "
+                + "WHERE tc.table_schema = @schema AND tc.table_name = @table AND tc.constraint_type = 'PRIMARY KEY' ORDER BY kcu.ordinal_position",
                 connection))
             {
                 command.Parameters.AddWithValue("@schema", schema);

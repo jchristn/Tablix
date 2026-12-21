@@ -264,7 +264,7 @@ namespace Tablix.Core.Persistence.Sqlite.Implementations
                     IsNullable = SqliteDatabaseDriver.ToBool(Convert.ToInt64(reader["is_nullable"])),
                     IsPrimaryKey = SqliteDatabaseDriver.ToBool(Convert.ToInt64(reader["is_primary_key"])),
                     DefaultValue = reader["default_value"] == DBNull.Value ? null : Convert.ToString(reader["default_value"]),
-                    MaxLength = reader["max_length"] == DBNull.Value ? (int?)null : Convert.ToInt32(reader["max_length"])
+                    MaxLength = reader["max_length"] == DBNull.Value ? (long?)null : Convert.ToInt64(reader["max_length"])
                 });
             }
 

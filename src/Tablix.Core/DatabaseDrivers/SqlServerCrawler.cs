@@ -209,7 +209,7 @@ namespace Tablix.Core.DatabaseDrivers
 
             using (SqlCommand command = new SqlCommand(
                 "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, CHARACTER_MAXIMUM_LENGTH "
-                + "FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table",
+                + "FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table ORDER BY ORDINAL_POSITION",
                 connection))
             {
                 command.Parameters.AddWithValue("@schema", schema);
@@ -243,8 +243,8 @@ namespace Tablix.Core.DatabaseDrivers
             using (SqlCommand command = new SqlCommand(
                 "SELECT KCU.COLUMN_NAME "
                 + "FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS TC "
-                + "JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE KCU ON TC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME AND TC.TABLE_SCHEMA = KCU.TABLE_SCHEMA "
-                + "WHERE TC.TABLE_SCHEMA = @schema AND TC.TABLE_NAME = @table AND TC.CONSTRAINT_TYPE = 'PRIMARY KEY'",
+                + "JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE KCU ON TC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME AND TC.TABLE_SCHEMA = KCU.TABLE_SCHEMA AND TC.TABLE_NAME = KCU.TABLE_NAME "
+                + "WHERE TC.TABLE_SCHEMA = @schema AND TC.TABLE_NAME = @table AND TC.CONSTRAINT_TYPE = 'PRIMARY KEY' ORDER BY KCU.ORDINAL_POSITION",
                 connection))
             {
                 command.Parameters.AddWithValue("@schema", schema);

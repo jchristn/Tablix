@@ -770,6 +770,14 @@ namespace Tablix.Server
                     .WithResponse(404, OpenApiResponseMetadata.NotFound("Database or provider not found"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
+            rest.Post<BuildContextRequest>("/v1/database/{id}/context/build/stream", _ChatHandler.BuildContextStreamAsync,
+                api => api.WithTag("Context").WithSummary("Generate database context and stream its progress")
+                    .WithParameter(OpenApiParameterMetadata.Path("id", "Database entry ID"))
+                    .WithRequestBody(OpenApiRequestBodyMetadata.Json<BuildContextRequest>("Context build request", true))
+                    .WithResponse(200, OpenApiResponseMetadata.Text("Server-sent event stream with context build progress"))
+                    .WithResponse(404, OpenApiResponseMetadata.NotFound("Database or provider not found"))
+                    .WithSecurity("Bearer", Array.Empty<string>()), true);
+
             rest.Delete("/v1/database/{id}", _DatabaseHandler.DeleteDatabaseAsync,
                 api => api.WithTag("Database").WithSummary("Delete a database entry")
                     .WithParameter(OpenApiParameterMetadata.Path("id", "Database entry ID"))

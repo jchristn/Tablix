@@ -103,7 +103,16 @@ namespace Tablix.Server.Handlers
         /// </summary>
         public async Task<object> BuildContextAsync(ApiRequest req)
         {
-            return await InstrumentContextBuildAsync(req, TelemetryNames.ScopeDatabase, () => BuildContextCoreAsync(req)).ConfigureAwait(false);
+            return await InstrumentContextBuildAsync(req, TelemetryNames.ScopeDatabase, () => BuildContextCoreAsync(req, null)).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// POST /v1/database/{id}/context/build/stream - generate and persist database context while reporting progress as
+        /// server-sent events. A request that is rejected before the build starts gets an ordinary JSON error.
+        /// </summary>
+        public async Task<object> BuildContextStreamAsync(ApiRequest req)
+        {
+            return await InstrumentContextBuildAsync(req, TelemetryNames.ScopeDatabase, () => BuildContextStreamCoreAsync(req)).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -138,7 +147,67 @@ namespace Tablix.Server.Handlers
             return await InstrumentChatAsync(req, TelemetryNames.ChatModeStream, state => ChatStreamCoreAsync(req, state)).ConfigureAwait(false);
         }
 
-        private async Task<object> BuildContextCoreAsync(ApiRequest req)
+        private async Task<object> BuildContextStreamCoreAsync(ApiRequest req)
+        {
+            string id = req.Parameters["id"];
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            KeepAliveStream stream = null;
+            bool clientGone = false;
+
+            async Task SendAsync(ContextBuildProgressEvent evt, bool final)
+            {
+                if (clientGone) return;
+                evt.DatabaseId = id;
+                evt.TotalMs = stopwatch.Elapsed.TotalMilliseconds;
+                evt.Terminal = final;
+                try
+                {
+                    stream ??= KeepAliveStream.Start(req, _SettingsManager.Settings.Rest.KeepAliveIntervalMs);
+                    await stream.SendAsync(evt.EventType, Serializer.SerializeJson(evt, false), final).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Nobody is listening any more. The build itself carries on and saves its result.
+                    clientGone = true;
+                }
+            }
+
+            try
+            {
+                object result;
+                try
+                {
+                    result = await BuildContextCoreAsync(req, evt => SendAsync(evt, false)).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (stream != null)
+                {
+                    TablixMetrics.RecordError(TelemetryNames.ComponentContextBuild, ex);
+                    string reason = ex is OperationCanceledException
+                        ? "The model provider did not finish within its request timeout. Raise the timeout on the Models page."
+                        : ex.Message;
+                    result = new ApiErrorResponse(ApiErrorEnum.InternalError, reason);
+                }
+
+                if (stream == null) return result;
+
+                if (result is BuildContextResponse saved)
+                {
+                    await SendAsync(new ContextBuildProgressEvent { EventType = "completed", Stage = "completed", Message = "Context built and saved.", Result = saved }, true).ConfigureAwait(false);
+                    return null;
+                }
+
+                string error = (result as ApiErrorResponse)?.Description ?? "Context build failed.";
+                _Logging.Warn("[ChatHandler] context build for database '" + id + "' failed: " + error);
+                await SendAsync(new ContextBuildProgressEvent { EventType = "failed", Stage = "failed", Message = "Context build failed.", Error = error }, true).ConfigureAwait(false);
+                return result;
+            }
+            finally
+            {
+                if (stream != null) await stream.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task<object> BuildContextCoreAsync(ApiRequest req, Func<ContextBuildProgressEvent, Task> progress)
         {
             string id = req.Parameters["id"];
             BuildContextRequest request = req.GetData<BuildContextRequest>();
@@ -187,9 +256,29 @@ namespace Tablix.Server.Handlers
             using CompletionClientBase client = CreateClient(provider);
             CompletionOptions options = CreateOptions(provider, systemPrompt);
             Stopwatch stopwatch = Stopwatch.StartNew();
+            if (progress != null)
+            {
+                int tablesIncluded = Math.Min(detail.Tables.Count, Math.Clamp(settings.Chat.MaxContextTables, 1, 1000));
+                await progress(new ContextBuildProgressEvent
+                {
+                    EventType = "started",
+                    Stage = "prepared",
+                    Message = "Prepared " + tablesIncluded + " table(s) for the model.",
+                    TablesIncluded = tablesIncluded,
+                    TableCount = detail.Tables.Count,
+                    PromptTokens = EstimateTokens(systemPrompt) + EstimateTokens(prompt)
+                }).ConfigureAwait(false);
+            }
 
             // From here the build finishes and saves even if the client disconnects. The provider's request timeout bounds it.
-            ChatResponse response = await CallChatAsync(client, provider, prompt, options, TelemetryNames.StageInference, ContextStageRecorder(TelemetryNames.ScopeDatabase), CancellationToken.None).ConfigureAwait(false);
+            string streamFinishReason = null;
+            ChatResponse response = progress == null
+                ? await CallChatAsync(client, provider, prompt, options, TelemetryNames.StageInference, ContextStageRecorder(TelemetryNames.ScopeDatabase), CancellationToken.None).ConfigureAwait(false)
+                : await RunStageAsync(
+                    TelemetryNames.StageInference,
+                    ContextStageRecorder(TelemetryNames.ScopeDatabase),
+                    () => StreamContextAsync(client, provider, prompt, options, progress, reason => streamFinishReason = reason),
+                    streamed => streamed.Success ? TelemetryNames.OutcomeSuccess : TelemetryNames.OutcomeFailure).ConfigureAwait(false);
             stopwatch.Stop();
 
             if (!response.Success)
@@ -200,7 +289,9 @@ namespace Tablix.Server.Handlers
 
             string finishReason;
             TokenUsage usage;
-            string context = NormalizeGeneratedContext(client, provider, response, out finishReason, out usage);
+            string context = progress == null
+                ? NormalizeGeneratedContext(client, provider, response, out finishReason, out usage)
+                : NormalizeStreamedContext(provider, response, streamFinishReason, out finishReason, out usage);
             if (IsRejectedContextFinishReason(finishReason))
             {
                 req.Http.Response.StatusCode = 502;
@@ -212,6 +303,9 @@ namespace Tablix.Server.Handlers
                 req.Http.Response.StatusCode = 502;
                 return new ApiErrorResponse(ApiErrorEnum.InternalError, "Provider returned empty context.");
             }
+
+            if (progress != null)
+                await progress(new ContextBuildProgressEvent { Stage = "saving", Message = "Saving the context.", OutputCharacters = context.Length }).ConfigureAwait(false);
 
             database.Context = await RunStageAsync(
                 TelemetryNames.StagePersist,
@@ -449,6 +543,9 @@ namespace Tablix.Server.Handlers
 
         #region Telemetry-Methods
 
+        // Long enough to keep the event count low, short enough that text appears to flow.
+        private const int _ContextProgressIntervalMs = 250;
+
         private static readonly Action<string, string, double> _ChatStageRecorder = TablixMetrics.RecordChatStage;
 
         private static Action<string, string, double> ContextStageRecorder(string scope)
@@ -608,6 +705,88 @@ namespace Tablix.Server.Handlers
                     }
                 },
                 response => response != null && response.Success ? TelemetryNames.OutcomeSuccess : TelemetryNames.OutcomeFailure).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Generate context as a stream and report it. A stream that stops without its end marker is a failure, so a
+        /// partial answer is never returned as if it were complete.
+        /// </summary>
+        private static async Task<ChatResponse> StreamContextAsync(
+            CompletionClientBase client,
+            ModelProviderSettings provider,
+            string prompt,
+            CompletionOptions options,
+            Func<ContextBuildProgressEvent, Task> progress,
+            Action<string> setFinishReason)
+        {
+            using ModelCallScope modelCall = ModelCallScope.Start(provider, TelemetryNames.ModelOperationChatStream);
+            try
+            {
+                await progress(new ContextBuildProgressEvent { Stage = "reading", Message = "The model is reading the schema." }).ConfigureAwait(false);
+                ChatStreamingResponse response = await client.ChatStreamingAsync(prompt, options, CancellationToken.None).ConfigureAwait(false);
+                if (!response.Success)
+                {
+                    modelCall.Complete(false, response.Model, response.StatusCode, response.Usage, 0, response.Error);
+                    return new ChatResponse { Success = false, Error = response.Error, Model = response.Model };
+                }
+
+                StringBuilder text = new StringBuilder();
+                int thinking = 0;
+                int reported = 0;
+                string stage = "reading";
+                bool ended = false;
+                TokenUsage usage = null;
+                long lastReport = 0;
+
+                async Task ReportAsync()
+                {
+                    string delta = text.ToString(reported, text.Length - reported);
+                    reported = text.Length;
+                    lastReport = Stopwatch.GetTimestamp();
+                    await progress(new ContextBuildProgressEvent
+                    {
+                        Stage = stage,
+                        Message = stage == "thinking" ? "The model is thinking." : "The model is writing the context.",
+                        ThinkingCharacters = thinking > 0 ? thinking : null,
+                        OutputCharacters = text.Length,
+                        Delta = delta.Length > 0 ? delta : null
+                    }).ConfigureAwait(false);
+                }
+
+                await foreach (ChatStreamingChunk chunk in response.Chunks.ConfigureAwait(false))
+                {
+                    if (chunk.Usage != null) usage = chunk.Usage;
+                    if (chunk.Done) ended = true;
+                    if (!String.IsNullOrEmpty(chunk.FinishReason)) setFinishReason(chunk.FinishReason);
+                    if (!String.IsNullOrEmpty(chunk.ReasoningText)) thinking += chunk.ReasoningText.Length;
+                    if (!String.IsNullOrEmpty(chunk.Text)) text.Append(chunk.Text);
+
+                    string next = text.Length > 0 ? "writing" : thinking > 0 ? "thinking" : "reading";
+                    if (next == "reading") continue;
+                    if (next == stage && Stopwatch.GetElapsedTime(lastReport).TotalMilliseconds < _ContextProgressIntervalMs) continue;
+                    stage = next;
+                    await ReportAsync().ConfigureAwait(false);
+                }
+
+                if (reported < text.Length) await ReportAsync().ConfigureAwait(false);
+
+                bool success = response.Success && ended;
+                string error = success ? null : response.Error ?? "The model provider closed the connection before the context was complete. Context was not saved.";
+                modelCall.Complete(success, response.Model, response.StatusCode, usage ?? response.Usage, response.TimeToFirstTokenMs, error);
+                return new ChatResponse
+                {
+                    Success = success,
+                    Error = error,
+                    Text = text.ToString(),
+                    Model = String.IsNullOrWhiteSpace(response.Model) ? provider.Model : response.Model,
+                    Usage = usage ?? response.Usage
+                };
+            }
+            catch (Exception ex)
+            {
+                modelCall.Complete(ex);
+                throw;
+            }
         }
 
         private static async Task<ToolChatResponse> CallToolChatAsync(
@@ -1307,6 +1486,14 @@ namespace Tablix.Server.Handlers
             }
 
             return NormalizeGeneratedContext(context);
+        }
+
+        private static string NormalizeStreamedContext(ModelProviderSettings provider, ChatResponse response, string streamFinishReason, out string finishReason, out TokenUsage usage)
+        {
+            // Finish reasons other than Gemini's are not checked, as in the non-streaming path.
+            finishReason = provider.Type == ModelProviderTypeEnum.Gemini ? streamFinishReason : null;
+            usage = response.Usage;
+            return NormalizeGeneratedContext(response.Text);
         }
 
         private static string ExtractGeminiTextFromResponseBody(string responseBody, out string finishReason, out TokenUsage usage)

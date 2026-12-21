@@ -1,5 +1,9 @@
-import { useSyncExternalStore } from 'react';
-import { apiFetchLong } from '../api/client';
+import { apiFetch } from '../api/client';
+import type { ContextBuildProgressEvent } from '../types';
+import { readEventStream } from './eventStream';
+import { createStore, useStore } from './store';
+
+export type ContextBuildStage = 'prepared' | 'reading' | 'thinking' | 'writing' | 'saving';
 
 export interface ContextBuild {
   DatabaseId: string;
@@ -8,41 +12,35 @@ export interface ContextBuild {
   ProviderName: string;
   Prompt: string;
   Status: 'running' | 'success' | 'error';
+  Stage: ContextBuildStage;
+  /** When each stage was reached. A stage the model skipped is missing. */
+  StageStartedAt: Partial<Record<ContextBuildStage, number>>;
+  TablesIncluded: number | null;
+  TableCount: number | null;
+  PromptTokens: number | null;
+  OutputCharacters: number;
   StartedAt: number;
   TotalMs: number;
+  /** The text written so far, and the saved context after success. */
   Context: string;
   Error: string;
 }
 
-export interface ContextBuildsState {
-  Builds: ContextBuild[];
-  /** Database whose build is on screen in the Build Context dialog, so it needs no notice. */
-  WatchedDatabaseId: string | null;
-}
-
 type BuiltListener = (build: ContextBuild) => void;
 
-// Builds live outside the pages, so that closing the dialog or moving to another page does not lose track of them.
-let state: ContextBuildsState = { Builds: [], WatchedDatabaseId: null };
-const listeners = new Set<() => void>();
+const store = createStore({
+  Builds: [] as ContextBuild[],
+  /** Database whose build is on screen, so it needs no notice. */
+  WatchedDatabaseId: null as string | null,
+});
 const builtListeners = new Set<BuiltListener>();
 
-function publish(next: Partial<ContextBuildsState>) {
-  state = { ...state, ...next };
-  listeners.forEach(listener => listener());
-}
-
 function replaceBuild(build: ContextBuild) {
-  publish({ Builds: [...state.Builds.filter(existing => existing.DatabaseId !== build.DatabaseId), build] });
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  store.set({ Builds: [...store.get().Builds.filter(existing => existing.DatabaseId !== build.DatabaseId), build] });
 }
 
 export function useContextBuilds() {
-  return useSyncExternalStore(subscribe, () => state);
+  return useStore(store);
 }
 
 export function useContextBuild(databaseId: string | null | undefined) {
@@ -56,48 +54,84 @@ export function onContextBuilt(listener: BuiltListener) {
 }
 
 export function watchContextBuild(databaseId: string) {
-  publish({ WatchedDatabaseId: databaseId });
-  return () => { if (state.WatchedDatabaseId === databaseId) publish({ WatchedDatabaseId: null }); };
+  store.set({ WatchedDatabaseId: databaseId });
+  return () => { if (store.get().WatchedDatabaseId === databaseId) store.set({ WatchedDatabaseId: null }); };
 }
 
 /** Forgets a finished build. A running one stays. */
 export function dismissContextBuild(databaseId: string) {
-  publish({ Builds: state.Builds.filter(build => build.DatabaseId !== databaseId || build.Status === 'running') });
+  store.set({ Builds: store.get().Builds.filter(build => build.DatabaseId !== databaseId || build.Status === 'running') });
 }
 
+/** Resolves with the finished build, or with null when one is already running for this database. */
 export async function startContextBuild(request: Pick<ContextBuild, 'DatabaseId' | 'DatabaseName' | 'ProviderId' | 'ProviderName' | 'Prompt'>) {
-  if (state.Builds.some(build => build.DatabaseId === request.DatabaseId && build.Status === 'running')) return;
+  if (store.get().Builds.some(build => build.DatabaseId === request.DatabaseId && build.Status === 'running')) return null;
 
-  const running: ContextBuild = { ...request, Status: 'running', StartedAt: Date.now(), TotalMs: 0, Context: '', Error: '' };
-  replaceBuild(running);
+  const startedAt = Date.now();
+  let build: ContextBuild = {
+    ...request,
+    Status: 'running',
+    Stage: 'prepared',
+    StageStartedAt: { prepared: startedAt },
+    TablesIncluded: null,
+    TableCount: null,
+    PromptTokens: null,
+    OutputCharacters: 0,
+    StartedAt: startedAt,
+    TotalMs: 0,
+    Context: '',
+    Error: '',
+  };
 
-  const outcome = await requestBuild(running);
-  const finished: ContextBuild = { ...running, ...outcome, TotalMs: Date.now() - running.StartedAt };
-  replaceBuild(finished);
-  if (finished.Status === 'success') builtListeners.forEach(listener => listener(finished));
-}
+  function update(patch: Partial<ContextBuild>) {
+    build = { ...build, ...patch };
+    replaceBuild(build);
+  }
 
-async function requestBuild(build: ContextBuild): Promise<Pick<ContextBuild, 'Status' | 'Context' | 'Error'>> {
+  function finish(patch: Pick<ContextBuild, 'Status'> & Partial<ContextBuild>) {
+    update({ ...patch, TotalMs: Date.now() - startedAt });
+  }
+
+  function handleEvent(event: ContextBuildProgressEvent) {
+    if (event.EventType === 'completed') {
+      finish({ Status: 'success', Context: event.Result?.Context || '' });
+    } else if (event.EventType === 'failed') {
+      finish({ Status: 'error', Error: event.Error || 'Context build failed.' });
+    } else {
+      const stage = event.Stage as ContextBuildStage;
+      update({
+        Stage: stage,
+        StageStartedAt: build.StageStartedAt[stage] ? build.StageStartedAt : { ...build.StageStartedAt, [stage]: Date.now() },
+        TablesIncluded: event.TablesIncluded ?? build.TablesIncluded,
+        TableCount: event.TableCount ?? build.TableCount,
+        PromptTokens: event.PromptTokens ?? build.PromptTokens,
+        OutputCharacters: event.OutputCharacters ?? build.OutputCharacters,
+        Context: build.Context + (event.Delta || ''),
+      });
+    }
+  }
+
+  replaceBuild(build);
   try {
-    const response = await apiFetchLong(`/v1/database/${build.DatabaseId}/context/build`, {
+    const response = await apiFetch(`/v1/database/${request.DatabaseId}/context/build/stream`, {
       method: 'POST',
-      body: JSON.stringify({ ProviderId: build.ProviderId || null, Prompt: build.Prompt }),
+      body: JSON.stringify({ ProviderId: request.ProviderId || null, Prompt: request.Prompt }),
     });
 
-    if (response.status === 401) return failed('Your session has ended. Sign in and try again.');
-
-    const data = await response.json();
-    if (!response.ok || !data.Success) {
-      const parts = [data.Error, data.Description, data.Message].filter(Boolean);
-      return failed(parts.length > 0 ? parts.join(': ') : 'Context build failed.');
+    if (response.status === 401) {
+      finish({ Status: 'error', Error: 'Your session has ended. Sign in and try again.' });
+    } else if (!response.ok) {
+      const data = await response.json();
+      finish({ Status: 'error', Error: data.Description || data.Message || 'Context build failed.' });
+    } else {
+      await readEventStream(response, data => handleEvent(JSON.parse(data)));
+      if (build.Status === 'running') throw new Error('The stream ended early.');
     }
-
-    return { Status: 'success', Context: data.Context || '', Error: '' };
   } catch {
-    return failed('The connection was lost. The build may still finish on the server, so check the saved context before you run it again.');
+    finish({ Status: 'error', Error: 'The connection was lost. The build may still finish on the server, so check the saved context before you run it again.' });
   }
-}
 
-function failed(error: string): Pick<ContextBuild, 'Status' | 'Context' | 'Error'> {
-  return { Status: 'error', Context: '', Error: error };
+  const finished = build;
+  if (finished.Status === 'success') builtListeners.forEach(listener => listener(finished));
+  return finished;
 }

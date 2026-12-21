@@ -60,6 +60,21 @@ namespace Test.Shared
         public string LastAuthorization { get; private set; } = null;
 
         /// <summary>
+        /// Text sent piece by piece to requests that ask for a stream, or null to answer them with ordinary JSON.
+        /// </summary>
+        public string[] StreamParts { get; set; } = null;
+
+        /// <summary>
+        /// Delay after each streamed piece.
+        /// </summary>
+        public int StreamPartDelayMs { get; set; } = 0;
+
+        /// <summary>
+        /// Whether a stream ends without its end marker, as when a connection breaks.
+        /// </summary>
+        public bool StreamStopsEarly { get; set; } = false;
+
+        /// <summary>
         /// Number of requests received.
         /// </summary>
         public int RequestCount
@@ -159,6 +174,12 @@ namespace Test.Shared
 
                 if (DelayMs > 0) await Task.Delay(DelayMs).ConfigureAwait(false);
 
+                if (StatusCode == 200 && StreamParts != null && LastBody != null && LastBody.Contains("\"stream\":true", StringComparison.Ordinal))
+                {
+                    await StreamAsync(context).ConfigureAwait(false);
+                    return;
+                }
+
                 int status = StatusCode;
                 string body = status == 200
                     ? "{\"id\":\"chatcmpl-test\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"fake-model\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"There are 3 users.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5,\"total_tokens\":16}}"
@@ -175,6 +196,30 @@ namespace Test.Shared
             {
                 try { context.Response.Abort(); } catch (Exception) { }
             }
+        }
+
+        private async Task StreamAsync(HttpListenerContext context)
+        {
+            context.Response.StatusCode = 200;
+            context.Response.ContentType = "text/event-stream";
+            context.Response.SendChunked = true;
+            foreach (string part in StreamParts)
+            {
+                string delta = System.Text.Json.JsonSerializer.Serialize(part);
+                await WriteAsync(context, "data: {\"id\":\"s\",\"model\":\"fake-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":" + delta + "},\"finish_reason\":null}]}\n\n").ConfigureAwait(false);
+                if (StreamPartDelayMs > 0) await Task.Delay(StreamPartDelayMs).ConfigureAwait(false);
+            }
+
+            if (!StreamStopsEarly)
+                await WriteAsync(context, "data: {\"id\":\"s\",\"model\":\"fake-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").ConfigureAwait(false);
+            context.Response.Close();
+        }
+
+        private static async Task WriteAsync(HttpListenerContext context, string text)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            await context.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+            await context.Response.OutputStream.FlushAsync().ConfigureAwait(false);
         }
 
         private static int FreePort()

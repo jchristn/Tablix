@@ -3042,6 +3042,184 @@ code.mono-token {
   gap: 16px;
 }
 
+/* One size from the start of a build to its result. Only the text scrolls. */
+.context-build-modal.building {
+  display: flex;
+  flex-direction: column;
+  width: min(860px, 100%);
+  height: min(680px, calc(100dvh - 48px));
+}
+
+.context-build-modal.building .context-build-progress {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.context-build-modal.building .context-result {
+  flex: 1 1 0;
+  min-height: 120px;
+  overflow: auto;
+}
+
+.context-build-modal.building .context-result pre {
+  max-height: none;
+}
+
+.context-build-live {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+}
+
+.context-build-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 32px;
+}
+
+.context-build-columns .status-modal-facts > div {
+  grid-template-columns: 130px minmax(0, 1fr);
+}
+
+.context-build-text {
+  flex: 1 1 0;
+  min-height: 120px;
+  margin: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  background-color: var(--bg-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.setup-body .context-build-text {
+  flex: none;
+  height: 180px;
+}
+
+.build-steps,
+.table-build-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+/* Numbers and units keep their order in right-to-left languages. */
+.build-steps .elapsed-time,
+.table-build-facts dd,
+.context-build-columns dd {
+  unicode-bidi: plaintext;
+}
+
+[dir="rtl"] .table-build-facts dd,
+[dir="rtl"] .context-build-columns dd {
+  text-align: right;
+}
+
+.build-steps {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.build-steps li,
+.table-build-list li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  color: var(--text-muted);
+}
+
+.build-steps li.done,
+.table-build-list li.done,
+.table-build-list li.failed {
+  color: var(--text-secondary);
+}
+
+.build-steps li.current,
+.table-build-list li.running {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.build-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--success);
+}
+
+li.failed > .build-step-icon {
+  color: var(--danger);
+}
+
+.build-step-icon .setup-spinner {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+}
+
+.table-build-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100%);
+  height: min(640px, calc(100dvh - 48px));
+  overflow: hidden;
+}
+
+.crawl-status-facts.table-build-facts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.table-build-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  scrollbar-gutter: stable;
+}
+
+.table-build-list li {
+  padding: 8px 12px;
+}
+
+.table-build-list li + li {
+  border-top: 1px solid var(--border-color);
+}
+
+.table-build-name {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.table-build-name .error-text {
+  font-weight: 400;
+}
+
+.table-build-modal > .modal-actions {
+  align-items: center;
+  margin-top: 16px;
+}
+
+.table-build-modal .btn-secondary,
+.table-build-modal .btn-primary {
+  flex: none;
+}
+
 .context-build-progress .status-modal-facts {
   margin: 0;
 }
@@ -3330,6 +3508,26 @@ code.mono-token {
 }
 
 @media (max-width: 760px) {
+  .context-build-columns {
+    grid-template-columns: 1fr;
+  }
+
+  .context-build-modal.building {
+    height: calc(100dvh - 48px);
+    overflow-y: auto;
+  }
+
+  .context-build-modal.building .context-build-progress,
+  .context-build-live {
+    flex: none;
+  }
+
+  .context-build-live .context-build-text {
+    flex: none;
+    height: 160px;
+  }
+
+  .crawl-status-facts.table-build-facts,
   .crawl-status-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

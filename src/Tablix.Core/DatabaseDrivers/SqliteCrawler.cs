@@ -231,8 +231,9 @@ namespace Tablix.Core.DatabaseDrivers
         {
             List<ColumnDetail> columns = new List<ColumnDetail>();
 
-            using (SqliteCommand command = new SqliteCommand("PRAGMA table_info('" + tableName + "')", connection))
+            using (SqliteCommand command = new SqliteCommand("SELECT cid, name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(@table) ORDER BY cid", connection))
             {
+                command.Parameters.AddWithValue("@table", tableName);
                 using (SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false))
                 {
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -258,8 +259,14 @@ namespace Tablix.Core.DatabaseDrivers
         {
             List<ForeignKeyDetail> foreignKeys = new List<ForeignKeyDetail>();
 
-            using (SqliteCommand command = new SqliteCommand("PRAGMA foreign_key_list('" + tableName + "')", connection))
+            using (SqliteCommand command = new SqliteCommand(
+                "SELECT fk.id, fk.seq, fk.\"table\", fk.\"from\", "
+                // A foreign key that names no column refers to the parent's primary key.
+                + "COALESCE(fk.\"to\", (SELECT p.name FROM pragma_table_info(fk.\"table\") p WHERE p.pk = fk.seq + 1), 'rowid') "
+                + "FROM pragma_foreign_key_list(@table) fk ORDER BY fk.id, fk.seq",
+                connection))
             {
+                command.Parameters.AddWithValue("@table", tableName);
                 using (SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false))
                 {
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -284,8 +291,9 @@ namespace Tablix.Core.DatabaseDrivers
         {
             List<IndexDetail> indexes = new List<IndexDetail>();
 
-            using (SqliteCommand command = new SqliteCommand("PRAGMA index_list('" + tableName + "')", connection))
+            using (SqliteCommand command = new SqliteCommand("SELECT seq, name, \"unique\" FROM pragma_index_list(@table) ORDER BY seq", connection))
             {
+                command.Parameters.AddWithValue("@table", tableName);
                 using (SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false))
                 {
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -300,13 +308,15 @@ namespace Tablix.Core.DatabaseDrivers
                         };
 
                         // Get columns for this index
-                        using (SqliteCommand colCommand = new SqliteCommand("PRAGMA index_info('" + indexName + "')", connection))
+                        using (SqliteCommand colCommand = new SqliteCommand("SELECT seqno, cid, name FROM pragma_index_info(@index) ORDER BY seqno", connection))
                         {
+                            colCommand.Parameters.AddWithValue("@index", indexName);
                             using (SqliteDataReader colReader = await colCommand.ExecuteReaderAsync(token).ConfigureAwait(false))
                             {
                                 while (await colReader.ReadAsync(token).ConfigureAwait(false))
                                 {
-                                    index.Columns.Add(colReader.GetString(2));
+                                    string columnName = colReader.IsDBNull(2) ? "(expression)" : colReader.GetString(2);
+                                    if (!index.Columns.Contains(columnName)) index.Columns.Add(columnName);
                                 }
                             }
                         }

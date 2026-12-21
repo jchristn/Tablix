@@ -1204,6 +1204,46 @@ namespace Test.Shared
                             True(detail.IsCrawled, "IsCrawled should be true.");
                         }).ConfigureAwait(false);
                     }),
+                    Case("SqliteCrawler", "HandlesUnusualSchemas", "Quoted table names, implicit foreign keys, and expression indexes are crawled", async ct =>
+                    {
+                        string path = Path.Combine(Path.GetTempPath(), "tablix_unusual_" + Guid.NewGuid().ToString("N") + ".db");
+                        try
+                        {
+                            using (SqliteConnection connection = new SqliteConnection("Data Source=" + path))
+                            {
+                                await connection.OpenAsync(ct).ConfigureAwait(false);
+                                using SqliteCommand command = connection.CreateCommand();
+                                command.CommandText = "CREATE TABLE parent (a INTEGER, b INTEGER, name TEXT, PRIMARY KEY (b, a));"
+                                    + "CREATE TABLE \"it's\" (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, name TEXT, FOREIGN KEY (x, y) REFERENCES parent);"
+                                    + "CREATE INDEX \"na'me\" ON \"it's\" (lower(name), upper(name), x);";
+                                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                            }
+
+                            DatabaseDetail detail = await new SqliteCrawler().CrawlAsync(new DatabaseEntry { Id = "unusual", Type = DatabaseTypeEnum.Sqlite, Filename = path }, ct).ConfigureAwait(false);
+                            TableDetail table = detail.Tables.First(candidate => candidate.TableName == "it's");
+                            Equal("id,x,y,name", String.Join(",", table.Columns.Select(column => column.ColumnName)), "Columns mismatch.");
+                            Equal("x>b,y>a", String.Join(",", table.ForeignKeys.Select(key => key.ColumnName + ">" + key.ReferencedColumn)), "Implicit foreign keys should name the parent's primary key.");
+                            Equal("(expression),x", String.Join(",", table.Indexes.Single().Columns), "Index columns mismatch.");
+                        }
+                        finally
+                        {
+                            SqliteConnection.ClearAllPools();
+                            File.Delete(path);
+                        }
+                    }),
+                    Case("SqliteCrawler", "CrawlQueriesNameTheirTable", "Primary key queries match the table, and columns are read in order", ct =>
+                    {
+                        // MySQL names every primary key PRIMARY, so a join without the table name mixes tables up.
+                        string drivers = Path.Combine(FindRepositoryRoot(), "src", "Tablix.Core", "DatabaseDrivers");
+                        foreach (string file in new[] { "MysqlCrawler.cs", "PostgresCrawler.cs", "SqlServerCrawler.cs" })
+                        {
+                            string source = File.ReadAllText(Path.Combine(drivers, file)).ToLowerInvariant();
+                            Contains(source, "and tc.table_name = kcu.table_name", file + " should match the table.");
+                            Contains(source, "table_name = @table order by ordinal_position", file + " should read columns in order.");
+                        }
+
+                        return Task.CompletedTask;
+                    }),
                     Case("SqliteCrawler", "DiscoversThreeTables", "CrawlAsync discovers three sample tables", async ct =>
                     {
                         await WithTempDatabaseAsync(async entry =>
@@ -1601,6 +1641,42 @@ namespace Test.Shared
                         True(response.Domain.Entities.Count > 0, "Domain entities should be present.");
                         Contains(response.AgentPack.Markdown, "sample", "Agent pack should include database ID.");
                         return Task.CompletedTask;
+                    }),
+                    Case("DatabaseIntelligence", "LookalikeNames", "Names that only contain a keyword are not misread, and run-together names still match", ct =>
+                    {
+                        DatabaseDetail detail = new DatabaseDetail
+                        {
+                            DatabaseId = "names",
+                            IsCrawled = true,
+                            Tables = new List<TableDetail>
+                            {
+                                Table("product_catalog", "id", "is_paid", "statement_text"),
+                                Table("auditlog", "id", "paymentstatus", "approvalid"),
+                                Table("invoices", "id", "userid", "TotalPaid")
+                            }
+                        };
+
+                        DomainIntelligence domain = DatabaseIntelligenceBuilder.Build(null, detail, false).Domain;
+                        DomainEntity catalog = domain.Entities.First(entity => entity.TableName == "product_catalog");
+                        DomainEntity audit = domain.Entities.First(entity => entity.TableName == "auditlog");
+                        Equal("entity", catalog.Role, "A catalog is not an event table.");
+                        Equal("event", audit.Role, "An audit log is an event table.");
+                        False(catalog.KeyColumns.Contains("is_paid"), "is_paid is not a key.");
+                        False(catalog.KeyColumns.Contains("statement_text"), "A statement is not a status.");
+                        True(audit.KeyColumns.Contains("paymentstatus"), "paymentstatus is a status.");
+                        True(audit.KeyColumns.Contains("approvalid"), "approvalid is a key.");
+                        True(domain.Entities.First(entity => entity.TableName == "invoices").KeyColumns.Contains("userid"), "userid is a key.");
+                        return Task.CompletedTask;
+
+                        static TableDetail Table(string name, params string[] columns)
+                        {
+                            return new TableDetail
+                            {
+                                SchemaName = "main",
+                                TableName = name,
+                                Columns = columns.Select(column => new ColumnDetail { ColumnName = column, DataType = "text", IsPrimaryKey = column == "id" }).ToList()
+                            };
+                        }
                     }),
                     Case("DatabaseIntelligence", "DetectsLatestAmbiguity", "Prompt ambiguity detects latest when multiple timestamp columns exist", ct =>
                     {
@@ -2588,7 +2664,8 @@ namespace Test.Shared
                     Case("McpGuidance", "RelationshipGuidance", "Relationship guidance distinguishes declared and inferred relationships", ct =>
                     {
                         Dictionary<string, string> descriptions = RegisteredToolDescriptions();
-                        Contains(descriptions["tablix_list_relationships"], "declared foreign keys only", "Relationship tool should define relationship source.");
+                        Contains(descriptions["tablix_list_relationships"], "Source declared_fk", "Relationship tool should define relationship source.");
+                        Contains(descriptions["tablix_list_relationships"], "includeInferred", "Relationship tool should say how to get inferred joins.");
                         Contains(descriptions["tablix_list_relationships"], "not proof that tables are unrelated", "Relationship tool should warn about absent FKs.");
                         Contains(descriptions["tablix_list_relationships"], "clearly label any inference", "Relationship tool should guide inferred relationship handling.");
                         return Task.CompletedTask;
@@ -3389,7 +3466,7 @@ namespace Test.Shared
                         DoesNotContain(modelsPage, "testResult && !modalOpen", "Provider tests should not reveal a card below the table.");
                         Contains(detailPage, "<StatusModal", "Connection tests should report in a dialog.");
                         Contains(detailPage, "<CrawlStatusModal", "Crawl progress should be shown in a dialog.");
-                        Contains(File.ReadAllText(Path.Combine(source, "pages", "TablesPage.tsx")), "<StatusModal", "Table context builds should report in a dialog.");
+                        Contains(File.ReadAllText(Path.Combine(source, "pages", "TablesPage.tsx")), "<TableContextBuildModal", "Table context builds should report in a dialog.");
                         Contains(File.ReadAllText(Path.Combine(source, "components", "SetupWizard.tsx")), "<StatusModal", "Setup wizard tests should report in a dialog.");
                         return Task.CompletedTask;
                     }),
@@ -3404,7 +3481,8 @@ namespace Test.Shared
                     {
                         string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
                         string modal = File.ReadAllText(Path.Combine(source, "components", "BuildContextModal.tsx"));
-                        Contains(modal, "<ProgressBar", "The dialog should show progress.");
+                        Contains(modal, "<ContextBuildProgress", "The dialog should show progress.");
+                        Contains(File.ReadAllText(Path.Combine(source, "components", "TableContextBuildModal.tsx")), "Percent={counts.Percent}", "Table builds should show how many tables are finished.");
                         Contains(modal, "You can close this dialog or leave the page.", "The dialog should say that closing it is safe.");
                         Contains(modal, "Run in Background", "The dialog should offer to close while building.");
                         Contains(File.ReadAllText(Path.Combine(source, "components", "Layout.tsx")), "<ContextBuildNotices", "Every page should follow running builds.");
@@ -3548,6 +3626,7 @@ namespace Test.Shared
                 new ApiRouteContract("POST", "/v1/database/{id}/table-context/{tableId}/build", "rest.Post<BuildTableContextRequest>(\"/v1/database/{id}/table-context/{tableId}/build\"", "/table-context/${tableId}/build", "/v1/database/{id}/table-context/{tableId}/build"),
                 new ApiRouteContract("POST", "/v1/database/{id}/context", "rest.Post<ContextUpdateRequest>(\"/v1/database/{id}/context\"", "/context`", "/v1/database/{id}/context"),
                 new ApiRouteContract("POST", "/v1/database/{id}/context/build", "rest.Post<BuildContextRequest>(\"/v1/database/{id}/context/build\"", "/context/build", "/v1/database/{id}/context/build"),
+                new ApiRouteContract("POST", "/v1/database/{id}/context/build/stream", "rest.Post<BuildContextRequest>(\"/v1/database/{id}/context/build/stream\"", "/context/build/stream", "/v1/database/{id}/context/build/stream"),
                 new ApiRouteContract("POST", "/v1/database/{id}/crawl/stream", "rest.Post(\"/v1/database/{id}/crawl/stream\"", "/crawl/stream", "/v1/database/{id}/crawl/stream"),
                 new ApiRouteContract("POST", "/v1/database/{id}/query", "rest.Post<QueryRequest>(\"/v1/database/{id}/query\"", "/query`", "/v1/database/{id}/query"),
                 new ApiRouteContract("GET", "/v1/chat/options", "rest.Get(\"/v1/chat/options\"", "/v1/chat/options", "/v1/chat/options"),

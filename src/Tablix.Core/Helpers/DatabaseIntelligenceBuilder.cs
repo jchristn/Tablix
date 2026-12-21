@@ -5,6 +5,7 @@ namespace Tablix.Core.Helpers
     using System.Diagnostics;
     using System.Linq;
     using System.Text;
+    using System.Text.RegularExpressions;
     using Tablix.Core.Models;
     using Tablix.Core.Settings;
 
@@ -13,6 +14,21 @@ namespace Tablix.Core.Helpers
     /// </summary>
     public static class DatabaseIntelligenceBuilder
     {
+        #region Private-Members
+
+        // Words that contain a keyword without meaning it: a catalog is not a log, and a statement is not a state.
+        // Matching stays on substrings otherwise, because many schemas run words together (paymentstatus, auditlog).
+        private static readonly Regex _LookalikeWords = new Regex(
+            "catalog|dialog|blog|login|logo|logistic|statement|estate|prototype|candidate|mandate",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        // Whole last words that end in "id" and are not keys (is_paid, IsValid), but not approvalid, which is one.
+        private static readonly Regex _NotKeyWords = new Regex(
+            "(^|[^A-Za-z]|(?<=[a-z])(?=[A-Z]))(?i:(un|pre)?paid|(in)?valid|void)$",
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        #endregion
+
         #region Public-Methods
 
         /// <summary>
@@ -517,7 +533,7 @@ namespace Tablix.Core.Helpers
         private static bool IsLikelyForeignKey(string columnName)
         {
             string normalized = NormalizeIdentifier(columnName);
-            return normalized.Length > 2 && normalized.EndsWith("id", StringComparison.OrdinalIgnoreCase) && normalized != "id";
+            return normalized.Length > 2 && normalized.EndsWith("id", StringComparison.OrdinalIgnoreCase) && !_NotKeyWords.IsMatch(columnName);
         }
 
         private static bool IsMetricColumn(string columnName, string dataType)
@@ -652,6 +668,7 @@ namespace Tablix.Core.Helpers
         private static bool ContainsAny(string value, params string[] needles)
         {
             if (String.IsNullOrWhiteSpace(value)) return false;
+            value = _LookalikeWords.Replace(value, String.Empty);
             string normalizedValue = NormalizeIdentifier(value);
             foreach (string needle in needles)
             {

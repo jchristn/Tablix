@@ -4,12 +4,12 @@ import { translateTooltip } from '../i18n';
 import { formatElapsed } from '../utils/format';
 import { createTableContextDrafts, mergeTableContextDrafts } from '../utils/tableContextDrafts';
 import { useTableSort } from '../utils/tableSort';
-import ProgressBar from './ProgressBar';
+import ContextBuildProgress from './ContextBuildProgress';
+import { dismissContextBuild, startContextBuild, useContextBuild, watchContextBuild } from '../utils/contextBuilds';
 import RefreshButton from './RefreshButton';
 import SortHeader from './SortHeader';
 import StatusModal from './StatusModal';
 import type {
-  BuildContextResponse,
   BuildTableContextResponse,
   CrawlProgressEvent,
   DatabaseConnectivityTestResponse,
@@ -64,7 +64,11 @@ export default function SetupWizard() {
   const testOutcome = providerTest || databaseTest;
   const crawlLogRef = useRef<HTMLDivElement | null>(null);
 
+  const contextBuild = useContextBuild(database.Id);
+  const onContextStep = steps[stepIndex] === 'database-context';
+
   useEffect(() => { loadSetupState(); }, []);
+  useEffect(() => { if (onContextStep) return watchContextBuild(database.Id); }, [onContextStep, database.Id]);
 
   useEffect(() => {
     const log = crawlLogRef.current;
@@ -213,12 +217,16 @@ export default function SetupWizard() {
     setBusy(true);
     setError('');
     try {
-      const response = await apiFetchLong(`/v1/database/${database.Id}/context/build`, {
-        method: 'POST',
-        body: JSON.stringify({ ProviderId: provider.Id, Prompt: defaultContextPrompt() }),
+      const build = await startContextBuild({
+        DatabaseId: database.Id,
+        DatabaseName: database.Name || database.Id,
+        ProviderId: provider.Id,
+        ProviderName: `${provider.Name || provider.Id} - ${provider.Model || provider.Type}`,
+        Prompt: defaultContextPrompt(),
       });
-      const result: BuildContextResponse = await response.json();
-      if (!response.ok || !result.Success) throw new Error(result.Error || 'Context generation failed.');
+      if (!build) return;
+      dismissContextBuild(database.Id);
+      if (build.Status === 'error') throw new Error(build.Error);
 
       const detailResponse = await apiFetch(`/v1/database/${database.Id}`);
       const latest: DatabaseDetail = await detailResponse.json();
@@ -537,7 +545,7 @@ export default function SetupWizard() {
             <h4>Database Context</h4>
             <p className="muted-text">Generate durable context from the latest crawl with the selected provider.</p>
             <p className="muted-text">This operation may take some time, please be patient.</p>
-            {busy && <ProgressBar Label="Building Context" />}
+            {contextBuild?.Status === 'running' && <ContextBuildProgress Build={contextBuild} />}
           </section>
         )}
 

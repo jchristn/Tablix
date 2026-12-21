@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiFetch, apiFetchLong } from '../api/client';
+import { apiFetch } from '../api/client';
 import ButtonBusyContent from '../components/ButtonBusyContent';
 import RecordViewModal, { isInteractiveRowClick, type RecordViewRow } from '../components/RecordViewModal';
 import RefreshButton from '../components/RefreshButton';
 import SortHeader from '../components/SortHeader';
-import StatusModal from '../components/StatusModal';
+import TableContextBuildModal from '../components/TableContextBuildModal';
 import TableDetailSections from '../components/TableDetailSections';
+import { dismissTableContextBatch, onTableContextBuilt, runningTableContextBatch, startTableContextBatch, useTableContextBatch } from '../utils/tableContextBuilds';
 import { useTableSort } from '../utils/tableSort';
 import type {
-  BuildTableContextResponse,
   ChatOptionsResponse,
   DatabaseDetail,
   TableContextRead,
@@ -25,13 +25,12 @@ export default function TablesPage() {
   const [prompt, setPrompt] = useState(defaultTableContextPrompt());
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [buildingAll, setBuildingAll] = useState(false);
-  const [buildingTableIds, setBuildingTableIds] = useState<Set<string>>(() => new Set());
+  const [buildOpen, setBuildOpen] = useState(false);
   const [error, setError] = useState('');
-  const [buildResult, setBuildResult] = useState<BuildResult | null>(null);
   const [viewTable, setViewTable] = useState<TableDetail | null>(null);
 
   useEffect(() => { loadOptions(); }, []);
+  useEffect(() => onTableContextBuilt((id, contexts) => { if (id === databaseId) updateTableContexts(contexts); }));
 
   useEffect(() => {
     if (databaseId) {
@@ -49,7 +48,8 @@ export default function TablesPage() {
   const tables = useMemo(() => detail?.Tables || [], [detail]);
   const { Rows: sortedTables, Sort: sort, OnSort: onSort } = useTableSort(tables, tableSortValue);
   const tableIds = tables.map(table => table.TableId).filter((tableId): tableId is string => Boolean(tableId));
-  const busy = buildingAll || buildingTableIds.size > 0;
+  const batch = useTableContextBatch(databaseId);
+  const busy = batch?.Running === true;
   const canBuild = Boolean(detail?.IsCrawled && providerId && prompt.trim() && tableIds.length > 0);
 
   async function loadOptions() {
@@ -66,7 +66,7 @@ export default function TablesPage() {
 
       const data: ChatOptionsResponse = await response.json();
       setOptions(data);
-      setDatabaseId(previous => previous || data.Databases[0]?.Id || '');
+      setDatabaseId(previous => previous || runningTableContextBatch()?.DatabaseId || data.Databases[0]?.Id || '');
       setProviderId(previous => previous || selectAvailableProviderId(data));
     } catch {
       setError('Could not connect to server.');
@@ -101,91 +101,20 @@ export default function TablesPage() {
     }
   }
 
-  async function buildOneTableContext(tableId: string) {
-    if (!detail) throw new Error('No database selected.');
-
-    const response = await apiFetchLong(`/v1/database/${detail.DatabaseId}/table-context/${tableId}/build`, {
-      method: 'POST',
-      body: JSON.stringify({
-        ProviderId: providerId || null,
-        Prompt: prompt,
-        TableIds: [tableId],
-      }),
-    });
-
-    if (response.status === 401) {
-      navigate('/login');
-      throw new Error('Unauthorized.');
-    }
-
-    const result: BuildTableContextResponse = await readJsonResponse(response, 'Table context generation failed.');
-    if (!response.ok || !result.Success) {
-      throw new Error(result.Error || 'Table context generation failed.');
-    }
-
-    updateTableContexts(result.Objects || []);
-    return result;
-  }
-
-  async function buildTableContext(table: TableDetail) {
-    if (!table.TableId || !canBuild) return;
-
-    markTableBuilding(table.TableId, true);
-    try {
-      await buildOneTableContext(table.TableId);
-      setBuildResult({ Success: true, Table: `${table.SchemaName}.${table.TableName}`, Message: 'The new context is saved.', Failures: [] });
-    } catch (ex) {
-      setBuildResult({ Success: false, Table: `${table.SchemaName}.${table.TableName}`, Message: ex instanceof Error ? ex.message : 'Table context generation failed.', Failures: [] });
-    } finally {
-      markTableBuilding(table.TableId, false);
-    }
-  }
-
-  async function buildAllContexts() {
+  function buildContexts(selected: TableDetail[]) {
     if (!canBuild || !detail) return;
 
-    setBuildingAll(true);
-
-    const failures: string[] = [];
-    let completed = 0;
-    let nextIndex = 0;
-    const concurrency = clampConcurrency(selectedProvider?.MaxConcurrentRequests);
-    const tableNameById = new Map(tables.map(table => [table.TableId, `${table.SchemaName}.${table.TableName}`]));
-
-    async function worker() {
-      while (nextIndex < tableIds.length) {
-        const tableId = tableIds[nextIndex];
-        nextIndex++;
-        markTableBuilding(tableId, true);
-
-        try {
-          await buildOneTableContext(tableId);
-          completed++;
-        } catch (ex) {
-          const label = tableNameById.get(tableId) || tableId;
-          const suffix = ex instanceof Error ? `: ${ex.message}` : '';
-          failures.push(`${label}${suffix}`);
-        } finally {
-          markTableBuilding(tableId, false);
-        }
-      }
-    }
-
-    try {
-      const workerCount = Math.min(concurrency, Math.max(tableIds.length, 1));
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-      setBuildResult({
-        Success: failures.length === 0,
-        Table: null,
-        Message: failures.length > 0
-          ? `Built context for ${completed} table(s); ${failures.length} failed.`
-          : `Built context for ${completed} table(s).`,
-        Failures: failures,
-      });
-    } finally {
-      setBuildingAll(false);
-    }
+    dismissTableContextBatch(detail.DatabaseId);
+    startTableContextBatch({
+      DatabaseId: detail.DatabaseId,
+      DatabaseName: detail.Name || detail.DatabaseName || detail.DatabaseId,
+      ProviderId: providerId,
+      ProviderName: selectedProvider ? selectedProvider.Name || selectedProvider.Id : providerId,
+      Prompt: prompt,
+      Concurrency: clampConcurrency(selectedProvider?.MaxConcurrentRequests),
+      Tables: selected.flatMap(table => table.TableId ? [{ TableId: table.TableId, Name: `${table.SchemaName}.${table.TableName}` }] : []),
+    });
+    setBuildOpen(true);
   }
 
   function updateTableContexts(contexts: TableContextRead[]) {
@@ -213,16 +142,8 @@ export default function TablesPage() {
     ));
   }
 
-  function markTableBuilding(tableId: string, building: boolean) {
-    setBuildingTableIds(previous => {
-      const next = new Set(previous);
-      if (building) {
-        next.add(tableId);
-      } else {
-        next.delete(tableId);
-      }
-      return next;
-    });
+  function isBuilding(table: TableDetail) {
+    return batch?.Items.some(item => item.TableId === table.TableId && item.Status === 'running') === true;
   }
 
   function openTableRecord(table: TableDetail, event: MouseEvent<HTMLTableRowElement>) {
@@ -248,8 +169,8 @@ export default function TablesPage() {
           <h2 title="Browse crawled tables and generate durable table context">Tables</h2>
           <p className="muted-text">Select a database, inspect its crawled tables, and build table context.</p>
         </div>
-        <button className="btn-primary" onClick={buildAllContexts} disabled={!canBuild || busy}>
-          {buildingAll ? 'Building...' : 'Build Contexts'}
+        <button className="btn-primary" onClick={() => busy ? setBuildOpen(true) : buildContexts(tables)} disabled={!busy && !canBuild}>
+          {busy ? 'Building...' : 'Build Contexts'}
         </button>
       </div>
 
@@ -320,7 +241,7 @@ export default function TablesPage() {
               <tbody>
                 {sortedTables.map(table => {
                   const rowKey = table.TableId || `${table.SchemaName}.${table.TableName}`;
-                  const rowBuilding = Boolean(table.TableId && buildingTableIds.has(table.TableId));
+                  const rowBuilding = isBuilding(table);
                   return (
                     <tr key={rowKey} title="Click to view table details" style={{ cursor: 'pointer' }} onClick={event => openTableRecord(table, event)}>
                       <td>{table.SchemaName || '-'}</td>
@@ -334,8 +255,8 @@ export default function TablesPage() {
                       <td className="actions-column">
                         <button
                           className="btn-secondary compact-button table-build-action"
-                          onClick={() => buildTableContext(table)}
-                          disabled={!canBuild || !table.TableId || rowBuilding || buildingAll}
+                          onClick={() => buildContexts([table])}
+                          disabled={!canBuild || !table.TableId || busy}
                           title={rowBuilding ? 'Building table context' : 'Build table context'}
                         >
                           <ButtonBusyContent Busy={rowBuilding} Label="Build Context" BusyLabel="Building table context" />
@@ -361,40 +282,20 @@ export default function TablesPage() {
           <button
             type="button"
             className="btn-primary table-build-action"
-            onClick={() => buildTableContext(viewTable)}
-            disabled={!canBuild || buildingAll || buildingTableIds.has(viewTable.TableId)}
-            title={buildingTableIds.has(viewTable.TableId) ? 'Building table context' : 'Build table context'}
+            onClick={() => buildContexts([viewTable])}
+            disabled={!canBuild || busy}
+            title={isBuilding(viewTable) ? 'Building table context' : 'Build table context'}
           >
-            <ButtonBusyContent Busy={buildingTableIds.has(viewTable.TableId)} Label="Build Context" BusyLabel="Building table context" />
+            <ButtonBusyContent Busy={isBuilding(viewTable)} Label="Build Context" BusyLabel="Building table context" />
           </button>
         ) : null}
       >
         {viewTable && <TableDetailSections Table={viewTable} />}
       </RecordViewModal>
 
-      <StatusModal
-        Open={buildResult != null}
-        Tone={buildResult?.Success ? 'success' : 'error'}
-        Title={buildResult?.Success ? 'Context built' : 'Context build failed'}
-        Subtitle={buildResult?.Table}
-        Message={buildResult?.Message}
-        OnClose={() => setBuildResult(null)}
-      >
-        {buildResult && buildResult.Failures.length > 0 ? (
-          <ul className="status-modal-list">
-            {buildResult.Failures.map(failure => <li key={failure}>{failure}</li>)}
-          </ul>
-        ) : null}
-      </StatusModal>
+      {buildOpen && batch && <TableContextBuildModal Batch={batch} OnClose={() => setBuildOpen(false)} />}
     </div>
   );
-}
-
-interface BuildResult {
-  Success: boolean;
-  Table: string | null;
-  Message: string;
-  Failures: string[];
 }
 
 function tableSortValue(table: TableDetail, key: string) {
@@ -423,15 +324,4 @@ function selectAvailableProviderId(options: ChatOptionsResponse) {
 function clampConcurrency(value?: number) {
   if (!Number.isFinite(value)) return 1;
   return Math.max(1, Math.min(16, Math.floor(value || 1)));
-}
-
-async function readJsonResponse<T>(response: Response, fallbackMessage: string): Promise<T> {
-  const text = await response.text();
-  if (!text) throw new Error(fallbackMessage);
-
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new Error(text || fallbackMessage);
-  }
 }

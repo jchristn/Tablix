@@ -35,7 +35,7 @@ namespace Tablix.Core.Models
         /// <summary>
         /// Maximum length, if applicable.
         /// </summary>
-        public int? MaxLength { get; set; } = null;
+        public long? MaxLength { get; set; } = null;
 
         #endregion
 

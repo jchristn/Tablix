@@ -299,7 +299,7 @@ namespace Tablix.Server.Mcp
         {
             register(
                 "tablix_list_relationships",
-                "Use after or alongside tablix_list_tables when you need joins or database context. Lists compact relationship edges in pages. Currently returns declared foreign keys only; Source is declared_fk and Confidence is 1.0. Page until EndOfResults is true; when EndOfResults is false, call again with skip set to NextSkip. Treat absence of a relationship as absence of a declared FK, not proof that tables are unrelated. For implicit relationships, inspect column names with tablix_discover_table and clearly label any inference in your answer or saved context.",
+                "Use after or alongside tablix_list_tables when you need joins or database context. Lists compact relationship edges in pages. Returns declared foreign keys, with Source declared_fk and Confidence 1.0. Set includeInferred to true to add joins inferred from names, with Source inferred_name_match and a lower Confidence. Page until EndOfResults is true; when EndOfResults is false, call again with skip set to NextSkip. Treat absence of a relationship as absence of a declared FK, not proof that tables are unrelated. Verify inferred joins with tablix_discover_table and clearly label any inference in your answer or saved context.",
                 new
                 {
                     type = "object",
@@ -310,7 +310,7 @@ namespace Tablix.Server.Mcp
                         skip = new { type = "integer", description = "Number of relationship edges to skip (default 0). Use the previous response's NextSkip for continuation." },
                         filter = new { type = "string", description = "Optional case-insensitive filter by table, column, schema, or constraint name." },
                         schema = new { type = "string", description = "Optional schema filter for source or referenced schema." },
-                        includeInferred = new { type = "boolean", description = "Reserved for future inferred relationships. Currently ignored; only declared foreign keys are returned." }
+                        includeInferred = new { type = "boolean", description = "Whether to also return joins inferred from column and table names (default false). Set true when declared foreign keys are missing or incomplete." }
                     },
                     required = new[] { "databaseId" }
                 },

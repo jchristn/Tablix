@@ -214,7 +214,7 @@ namespace Tablix.Core.DatabaseDrivers
 
             using (MySqlCommand command = new MySqlCommand(
                 "SELECT column_name, data_type, is_nullable, column_default, character_maximum_length "
-                + "FROM information_schema.columns WHERE table_schema = @schema AND table_name = @table",
+                + "FROM information_schema.columns WHERE table_schema = @schema AND table_name = @table ORDER BY ordinal_position",
                 connection))
             {
                 command.Parameters.AddWithValue("@schema", schema);
@@ -230,7 +230,7 @@ namespace Tablix.Core.DatabaseDrivers
                             DataType = reader.GetString(1),
                             IsNullable = reader.GetString(2) == "YES",
                             DefaultValue = reader.IsDBNull(3) ? null : reader.GetString(3),
-                            MaxLength = reader.IsDBNull(4) ? null : (int?)reader.GetInt64(4)
+                            MaxLength = reader.IsDBNull(4) ? null : reader.GetInt64(4)
                         };
 
                         columns.Add(column);
@@ -248,8 +248,8 @@ namespace Tablix.Core.DatabaseDrivers
             using (MySqlCommand command = new MySqlCommand(
                 "SELECT kcu.column_name "
                 + "FROM information_schema.table_constraints tc "
-                + "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
-                + "WHERE tc.table_schema = @schema AND tc.table_name = @table AND tc.constraint_type = 'PRIMARY KEY'",
+                + "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name "
+                + "WHERE tc.table_schema = @schema AND tc.table_name = @table AND tc.constraint_type = 'PRIMARY KEY' ORDER BY kcu.ordinal_position",
                 connection))
             {
                 command.Parameters.AddWithValue("@schema", schema);
@@ -320,7 +320,7 @@ namespace Tablix.Core.DatabaseDrivers
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
                         string indexName = reader.GetString(0);
-                        string columnName = reader.GetString(1);
+                        string columnName = reader.IsDBNull(1) ? "(expression)" : reader.GetString(1);
                         bool isUnique = reader.GetInt32(2) == 0;
 
                         if (!indexMap.ContainsKey(indexName))
@@ -335,7 +335,7 @@ namespace Tablix.Core.DatabaseDrivers
                             indexes.Add(index);
                         }
 
-                        indexMap[indexName].Columns.Add(columnName);
+                        if (!indexMap[indexName].Columns.Contains(columnName)) indexMap[indexName].Columns.Add(columnName);
                     }
                 }
             }

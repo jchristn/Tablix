@@ -101,6 +101,19 @@ export interface BuildContextRequest {
   Prompt: string | null;
 }
 
+export interface ContextBuildProgressEvent {
+  EventType: 'started' | 'progress' | 'completed' | 'failed';
+  Stage: string;
+  Message: string | null;
+  TablesIncluded?: number;
+  TableCount?: number;
+  PromptTokens?: number;
+  OutputCharacters?: number;
+  Delta?: string;
+  Error?: string;
+  Result?: BuildContextResponse;
+}
+
 export interface BuildContextResponse {
   Success: boolean;
   DatabaseId: string;

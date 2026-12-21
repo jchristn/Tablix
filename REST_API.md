@@ -59,7 +59,7 @@ Database connection records, crawl metadata, table metadata, relationships, and 
 
 A model can take minutes to answer, and load balancers close connections that carry no data for a while. Tablix sends data at least every `Rest.KeepAliveIntervalMs` milliseconds (default 15000).
 
-The event streams (`/v1/chat/stream` and `/v1/database/{id}/crawl/stream`) always do this, using SSE comments (`: keep-alive`) that clients ignore.
+The event streams (`/v1/chat/stream`, `/v1/database/{id}/context/build/stream`, and `/v1/database/{id}/crawl/stream`) always do this, using SSE comments (`: keep-alive`) that clients ignore.
 
 These JSON endpoints do it for clients that send `Accept: application/json, text/event-stream`: `POST /v1/chat`, `/v1/model/test`, `/v1/model/{id}/test`, `/v1/model/{id}/load`, `/v1/database/{id}/context/build`, `/v1/database/{id}/table-context/build`, and `/v1/database/{id}/table-context/{tableId}/build`. An answer that is ready within the interval is ordinary JSON. A slower one has HTTP status `200` and content type `text/event-stream`, and ends with one `result` event that carries the real status and body:
 
@@ -82,6 +82,7 @@ REST reads database-level context through `GET /v1/database/{id}` and writes it 
 | --- | --- | --- |
 | `POST` | `/v1/database/{id}/context` | Replace or append database-level context |
 | `POST` | `/v1/database/{id}/context/build` | Generate database-level context from persisted crawl metadata |
+| `POST` | `/v1/database/{id}/context/build/stream` | Generate database-level context with SSE progress |
 | `GET` | `/v1/database/{id}/table-context` | List table-level contexts |
 | `GET` | `/v1/database/{id}/table-context/{tableId}` | Read one table context |
 | `PUT` | `/v1/database/{id}/table-context/{tableId}` | Replace or append table-level context |
@@ -1151,6 +1152,27 @@ Generate database context with a configured chat provider and persist it as a da
 | 404 | Database ID or provider ID not found |
 | 409 | No successful crawl is available |
 | 502 | Provider context generation failed |
+
+### `POST /v1/database/{id}/context/build/stream`
+
+Generate and persist database-level context, and report progress as server-sent events. The request body matches `/v1/database/{id}/context/build`. A request that is rejected before the build starts gets an ordinary JSON error. The build finishes and saves its result even if the client disconnects.
+
+The event name is the `EventType`: `started`, `progress`, `completed`, or `failed`. Each event carries `Stage`, `Message`, `DatabaseId`, `TotalMs`, and `Terminal`, plus the fields of its stage:
+
+| Stage | Meaning | Fields |
+|-------|---------|--------|
+| `prepared` | The schema prompt is ready | `TablesIncluded`, `TableCount`, `PromptTokens` (estimate) |
+| `reading` | The model has the prompt and has not answered yet | |
+| `thinking` | The model is reasoning. Skipped when the model reports no reasoning | `ThinkingCharacters` |
+| `writing` | Context text is arriving | `OutputCharacters`, `Delta` (text since the previous event) |
+| `saving` | The context is being saved | `OutputCharacters` |
+| `completed` | The context is saved | `Result` (the `/context/build` response) |
+| `failed` | Nothing was saved | `Error` |
+
+```
+event: progress
+data: {"EventType":"progress","Stage":"writing","DatabaseId":"db_sales","Message":"The model is writing the context.","OutputCharacters":1854,"Delta":"The orders table ","Terminal":false,"TotalMs":5120.4}
+```
 
 ### `GET /v1/database/{id}/table-context`
 

@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react';
 import { dismissContextBuild, startContextBuild, useContextBuild, watchContextBuild } from '../utils/contextBuilds';
 import { formatElapsed } from '../utils/format';
 import type { ModelProviderSummary } from '../types';
-import ElapsedTime from './ElapsedTime';
+import ContextBuildProgress from './ContextBuildProgress';
 import Icon from './Icon';
-import ProgressBar from './ProgressBar';
 
 interface BuildContextModalProps {
   DatabaseId: string;
@@ -45,7 +44,7 @@ export default function BuildContextModal({ DatabaseId, DatabaseName, DefaultPro
   return (
     <div className="modal-backdrop" role="presentation" onClick={close}>
       <div
-        className="modal-panel context-build-modal"
+        className={`modal-panel context-build-modal${running || succeeded ? ' building' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="build-context-title"
@@ -65,12 +64,7 @@ export default function BuildContextModal({ DatabaseId, DatabaseName, DefaultPro
 
         {build && running && (
           <div className="context-build-progress">
-            <ProgressBar Label="Building Context" />
-            <p role="status">The model is reading the schema and writing the context. This can take a few minutes for a large database.</p>
-            <dl className="status-modal-facts">
-              <div><dt>Provider</dt><dd data-i18n-skip="true">{build.ProviderName}</dd></div>
-              <div><dt>Elapsed</dt><dd><ElapsedTime StartedAt={build.StartedAt} /></dd></div>
-            </dl>
+            <ContextBuildProgress Build={build} />
             <p className="context-build-note">
               <Icon Name="check" />
               <span>You can close this dialog or leave the page. The build continues on the server, and the context is saved when it finishes.</span>

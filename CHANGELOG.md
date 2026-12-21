@@ -10,15 +10,21 @@
 - Added `POST /v1/model/{id}/load`, which loads an Ollama model into memory without generating anything. The Chat page calls it when a model is selected and shows whether the model is loading, loaded, or failed to load.
 - Added `Rest.KeepAliveIntervalMs` (default 15000) and keep-alives for slow responses. Slow model endpoints can opt in with `Accept: text/event-stream`; clients that do not opt in see no change.
 - Added sorting by column header and a refresh icon to every dashboard table, and a button on the sign-in page that reveals the API key.
-- Added progress and a **Run in Background** button to the Build Context dialog. A notice follows the build on every page and says when it finishes.
+- Added `POST /v1/database/{id}/context/build/stream`, which reports each step of a context build and the text as the model writes it. A stream that ends early is reported as a failure and never replaces saved context.
+- Added progress and a **Run in Background** button to the Build Context dialog, with the time of each step, the size of the prompt, and the text as it is written. A notice follows the build on every page and says when it finishes.
+- Added a progress dialog for **Build Contexts** and **Build Context** on the Tables page, with the state and time of each table, an estimate of the time left, and a **Run in Background** button. Runs continue while you use other dashboard pages.
 - Added a dialect-aware SQL tokenizer and statement classifier, ported from Hugo, with its classifier test table.
 
 ### Security
 
 - `AllowedQueries` is now checked against every operation a statement performs, not only its first keyword. An entry that allowed only `SELECT` previously accepted a CTE that deletes, a second T-SQL statement without a semicolon, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, and functions such as `nextval` and `pg_terminate_backend`.
 
+- Pinned `System.Security.Cryptography.Pkcs` to 10.0.13, replacing a vulnerable version that `Microsoft.Data.SqlClient` brings in (GHSA-846f-f764-76mx).
+- The SQLite crawler passes table and index names as parameters instead of building SQL from them.
+
 ### Changed
 
+- `ColumnDetail.MaxLength` is now a 64-bit integer.
 - `POST /v1/database/{id}/context/build` now finishes and saves the context even if the client disconnects while the model is working.
 - Provider tests, connection tests, crawl progress, and table context builds now report in a dialog instead of a card or text elsewhere on the page.
 - Clicking a table on the Tables page opens a dialog that fills 95% of the window and lists the table's columns, relationships, and indexes.
@@ -32,6 +38,12 @@
 
 ### Fixed
 
+- The MySQL crawler no longer marks a column as a primary key because another table's primary key has a column with the same name. Crawl again to correct saved metadata, and rebuild context that was generated from it.
+- The MySQL crawler no longer reports a negative maximum length for `LONGTEXT`, `LONGBLOB`, and `JSON` columns.
+- Crawls no longer fail on MySQL and SQLite indexes over expressions, or on SQLite foreign keys that name no parent column.
+- Columns are listed in their table order for MySQL, PostgreSQL, and SQL Server.
+- Database intelligence no longer treats names such as `catalog`, `statement`, and `is_paid` as logs, statuses, and keys.
+- The `tablix_list_relationships` tool description now says that `includeInferred` returns inferred joins.
 - Checkboxes in the database form are no longer pressed against their labels.
 - Chat, context generation, and provider tests no longer lose their connection behind a load balancer when a model is silent for longer than its idle timeout (60 seconds by default on an AWS Application Load Balancer). Health checks passed while this happened, because they finish quickly.
 - A chat stream that fails after it has started now ends with an `error` event, the failure is logged, and the dashboard says when a stream ends early.

@@ -46,7 +46,8 @@ namespace Test.Shared
                     TablixSuites.Case("LongRequests", "ModelLoad", "Model load sends an empty chat to Ollama and nothing to other providers", token => WithServerAsync(ModelLoadAsync, token)),
                     TablixSuites.Case("LongRequests", "SlowJsonStaysAlive", "Slow JSON requests send keep-alives and then the original status and body", token => WithServerAsync(SlowJsonStaysAliveAsync, token)),
                     TablixSuites.Case("LongRequests", "SlowChatStreamStaysAlive", "Chat streams send keep-alives while the provider is silent", token => WithServerAsync(SlowChatStreamStaysAliveAsync, token)),
-                    TablixSuites.Case("LongRequests", "ContextBuildOutlivesClient", "A database context build is saved after the client disconnects", token => WithServerAsync(ContextBuildOutlivesClientAsync, token))
+                    TablixSuites.Case("LongRequests", "ContextBuildOutlivesClient", "A database context build is saved after the client disconnects", token => WithServerAsync(ContextBuildOutlivesClientAsync, token)),
+                    TablixSuites.Case("LongRequests", "ContextBuildStreamsProgress", "A streamed context build reports each stage and never saves a partial answer", token => WithServerAsync(ContextBuildStreamsProgressAsync, token))
                 });
         }
 
@@ -186,9 +187,74 @@ namespace Test.Shared
             Equal(before + 2, fake.RequestCount, "Each build should call the provider once.");
         }
 
+        private static async Task ContextBuildStreamsProgressAsync(HttpClient http, FakeModelProvider fake, CancellationToken token)
+        {
+            const string path = "/v1/database/long_db/context/build/stream";
+            const string body = "{\"ProviderId\":\"openai\",\"Prompt\":\"Describe it.\"}";
+            await AddProviderAsync(http, "openai", "OpenAI", fake.BaseUrl, true, token).ConfigureAwait(false);
+            Equal(200, (await SendAsync(http, "/v1/database/long_db/crawl", null, false, token).ConfigureAwait(false)).StatusCode, "Crawl failed.");
+
+            Reply missing = await SendAsync(http, "/v1/database/none/context/build/stream", body, false, token).ConfigureAwait(false);
+            Equal(404, missing.StatusCode, "A rejected request should keep its own status.");
+            Equal("application/json", missing.ContentType, "A rejected request should stay plain JSON.");
+
+            fake.StreamParts = new[] { "Orders ", "and ", "users." };
+            fake.StreamPartDelayMs = 300;
+            Reply built = await SendAsync(http, path, body, false, token).ConfigureAwait(false);
+            Equal("text/event-stream", built.ContentType, "The build should be an event stream.");
+            List<string> stages = new List<string>();
+            string text = String.Empty;
+            foreach (JsonElement evt in EventsOf(built.Body))
+            {
+                string stage = evt.GetProperty("Stage").GetString();
+                if (stages.Count == 0 || stages[stages.Count - 1] != stage) stages.Add(stage);
+                if (evt.TryGetProperty("Delta", out JsonElement delta)) text += delta.GetString();
+                if (stage == "prepared")
+                {
+                    Equal(3, evt.GetProperty("TableCount").GetInt32(), "Table count mismatch.");
+                    True(evt.GetProperty("PromptTokens").GetInt32() > 0, "The prompt size should be reported.");
+                }
+
+                if (stage == "completed")
+                    Equal("Orders and users.", evt.GetProperty("Result").GetProperty("Context").GetString(), "Result mismatch.");
+            }
+
+            Equal("prepared,reading,writing,saving,completed", String.Join(",", stages), "Stage order mismatch.");
+            Equal("Orders and users.", text, "The deltas should add up to the context.");
+            Equal("Orders and users.", await ReadContextAsync(http, token).ConfigureAwait(false), "The context should be saved.");
+
+            fake.StreamPartDelayMs = 0;
+            fake.StreamParts = new[] { "Only half of" };
+            fake.StreamStopsEarly = true;
+            Reply broken = await SendAsync(http, path, body, false, token).ConfigureAwait(false);
+            Contains(broken.Body, "event: failed\n", "A stream that stops early should fail.");
+            Equal("Orders and users.", await ReadContextAsync(http, token).ConfigureAwait(false), "A partial answer must not replace saved context.");
+
+            fake.StreamStopsEarly = false;
+            fake.StatusCode = 500;
+            Reply failed = await SendAsync(http, path, body, false, token).ConfigureAwait(false);
+            Contains(failed.Body, "simulated provider failure", "The provider's error should be reported.");
+            DoesNotContain(failed.Body, _ApiKey, "Errors must not contain the API key.");
+        }
+
         #endregion
 
         #region Helpers
+
+        private static IEnumerable<JsonElement> EventsOf(string stream)
+        {
+            foreach (string line in stream.Split('\n'))
+            {
+                if (line.StartsWith("data: ", StringComparison.Ordinal))
+                    yield return JsonDocument.Parse(line.Substring(6)).RootElement;
+            }
+        }
+
+        private static async Task<string> ReadContextAsync(HttpClient http, CancellationToken token)
+        {
+            using JsonDocument detail = JsonDocument.Parse(await http.GetStringAsync("/v1/database/long_db", token).ConfigureAwait(false));
+            return detail.RootElement.GetProperty("Context").GetString();
+        }
 
         private sealed record Reply(int StatusCode, string ContentType, string Body);
 
