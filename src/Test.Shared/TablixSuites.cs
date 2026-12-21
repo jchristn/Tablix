@@ -3393,6 +3393,25 @@ namespace Test.Shared
                         Contains(File.ReadAllText(Path.Combine(source, "components", "SetupWizard.tsx")), "<StatusModal", "Setup wizard tests should report in a dialog.");
                         return Task.CompletedTask;
                     }),
+                    Case("DashboardApiContract", "CrawlDialogKeepsItsSize", "Crawl dialog has a fixed size and only its log scrolls", ct =>
+                    {
+                        string css = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "dashboard", "src", "index.css"));
+                        Contains(CssRule(css, ".crawl-status-modal"), "height: min(560px, calc(100dvh - 48px));", "The crawl dialog should have a fixed height.");
+                        Contains(CssRule(css, ".crawl-status-modal .crawl-event-log"), "max-height: none;", "The log should fill the space that is left.");
+                        return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "ContextBuildsRunInBackground", "Context builds show progress and survive closing the dialog", ct =>
+                    {
+                        string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
+                        string modal = File.ReadAllText(Path.Combine(source, "components", "BuildContextModal.tsx"));
+                        Contains(modal, "<ProgressBar", "The dialog should show progress.");
+                        Contains(modal, "You can close this dialog or leave the page.", "The dialog should say that closing it is safe.");
+                        Contains(modal, "Run in Background", "The dialog should offer to close while building.");
+                        Contains(File.ReadAllText(Path.Combine(source, "components", "Layout.tsx")), "<ContextBuildNotices", "Every page should follow running builds.");
+                        foreach (string page in new[] { "DatabaseDetailPage.tsx", "DatabaseListPage.tsx" })
+                            Contains(File.ReadAllText(Path.Combine(source, "pages", page)), "<BuildContextModal", page + " should use the shared dialog.");
+                        return Task.CompletedTask;
+                    }),
                     Case("DashboardApiContract", "TableDetailsFillViewport", "Table details dialog takes 95% of the viewport", ct =>
                     {
                         string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");

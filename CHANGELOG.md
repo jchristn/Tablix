@@ -10,6 +10,7 @@
 - Added `POST /v1/model/{id}/load`, which loads an Ollama model into memory without generating anything. The Chat page calls it when a model is selected and shows whether the model is loading, loaded, or failed to load.
 - Added `Rest.KeepAliveIntervalMs` (default 15000) and keep-alives for slow responses. Slow model endpoints can opt in with `Accept: text/event-stream`; clients that do not opt in see no change.
 - Added sorting by column header and a refresh icon to every dashboard table, and a button on the sign-in page that reveals the API key.
+- Added progress and a **Run in Background** button to the Build Context dialog. A notice follows the build on every page and says when it finishes.
 - Added a dialect-aware SQL tokenizer and statement classifier, ported from Hugo, with its classifier test table.
 
 ### Security
@@ -18,6 +19,7 @@
 
 ### Changed
 
+- `POST /v1/database/{id}/context/build` now finishes and saves the context even if the client disconnects while the model is working.
 - Provider tests, connection tests, crawl progress, and table context builds now report in a dialog instead of a card or text elsewhere on the page.
 - Clicking a table on the Tables page opens a dialog that fills 95% of the window and lists the table's columns, relationships, and indexes.
 - Rebuilt the Database Intelligence card so long table and column names wrap inside it.
@@ -33,6 +35,7 @@
 - Checkboxes in the database form are no longer pressed against their labels.
 - Chat, context generation, and provider tests no longer lose their connection behind a load balancer when a model is silent for longer than its idle timeout (60 seconds by default on an AWS Application Load Balancer). Health checks passed while this happened, because they finish quickly.
 - A chat stream that fails after it has started now ends with an `error` event, the failure is logged, and the dashboard says when a stream ends early.
+- The Crawl Status dialog keeps one size while a crawl runs, and its progress bar keeps up with fast crawls.
 - A failed action on the database page no longer replaces the whole page with the error text, and refreshing keeps table context that has not been saved.
 
 ## v0.3.1 - ALPHA (2026-10-03)

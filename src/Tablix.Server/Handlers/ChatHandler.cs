@@ -187,7 +187,9 @@ namespace Tablix.Server.Handlers
             using CompletionClientBase client = CreateClient(provider);
             CompletionOptions options = CreateOptions(provider, systemPrompt);
             Stopwatch stopwatch = Stopwatch.StartNew();
-            ChatResponse response = await CallChatAsync(client, provider, prompt, options, TelemetryNames.StageInference, ContextStageRecorder(TelemetryNames.ScopeDatabase), req.CancellationToken).ConfigureAwait(false);
+
+            // From here the build finishes and saves even if the client disconnects. The provider's request timeout bounds it.
+            ChatResponse response = await CallChatAsync(client, provider, prompt, options, TelemetryNames.StageInference, ContextStageRecorder(TelemetryNames.ScopeDatabase), CancellationToken.None).ConfigureAwait(false);
             stopwatch.Stop();
 
             if (!response.Success)
@@ -214,7 +216,7 @@ namespace Tablix.Server.Handlers
             database.Context = await RunStageAsync(
                 TelemetryNames.StagePersist,
                 ContextStageRecorder(TelemetryNames.ScopeDatabase),
-                () => _Persistence.DatabaseContexts.UpsertAsync(database.Id, context, "replace", "model", req.CancellationToken),
+                () => _Persistence.DatabaseContexts.UpsertAsync(database.Id, context, "replace", "model", CancellationToken.None),
                 null).ConfigureAwait(false);
             detail.Context = context;
 

@@ -45,7 +45,8 @@ namespace Test.Shared
                     TablixSuites.Case("LongRequests", "KeepAliveIntervalClamps", "Keep-alive interval defaults to 15 seconds and clamps", KeepAliveIntervalClampsAsync),
                     TablixSuites.Case("LongRequests", "ModelLoad", "Model load sends an empty chat to Ollama and nothing to other providers", token => WithServerAsync(ModelLoadAsync, token)),
                     TablixSuites.Case("LongRequests", "SlowJsonStaysAlive", "Slow JSON requests send keep-alives and then the original status and body", token => WithServerAsync(SlowJsonStaysAliveAsync, token)),
-                    TablixSuites.Case("LongRequests", "SlowChatStreamStaysAlive", "Chat streams send keep-alives while the provider is silent", token => WithServerAsync(SlowChatStreamStaysAliveAsync, token))
+                    TablixSuites.Case("LongRequests", "SlowChatStreamStaysAlive", "Chat streams send keep-alives while the provider is silent", token => WithServerAsync(SlowChatStreamStaysAliveAsync, token)),
+                    TablixSuites.Case("LongRequests", "ContextBuildOutlivesClient", "A database context build is saved after the client disconnects", token => WithServerAsync(ContextBuildOutlivesClientAsync, token))
                 });
         }
 
@@ -145,6 +146,44 @@ namespace Test.Shared
             True(started >= 0 && alive > started && ended > alive, "Expected started, keep-alives, then error: " + reply.Body);
             True(CountOf(reply.Body, ": keep-alive\n\n") >= 3, "Keep-alives should repeat while the provider is silent: " + reply.Body);
             True(reply.Body.EndsWith("\n\n", StringComparison.Ordinal) && reply.Body.LastIndexOf(": keep-alive", StringComparison.Ordinal) < ended, "Nothing should follow the last event.");
+        }
+
+        private static async Task ContextBuildOutlivesClientAsync(HttpClient http, FakeModelProvider fake, CancellationToken token)
+        {
+            await AddProviderAsync(http, "openai", "OpenAI", fake.BaseUrl, true, token).ConfigureAwait(false);
+            Equal(200, (await SendAsync(http, "/v1/database/long_db/crawl", null, false, token).ConfigureAwait(false)).StatusCode, "Crawl failed.");
+            fake.DelayMs = 900;
+            int before = fake.RequestCount;
+
+            // One client opted in to keep-alives and one did not. Both leave while the model is working.
+            foreach (bool acceptEvents in new[] { true, false })
+            {
+                Equal(200, (await SendAsync(http, "/v1/database/long_db/context", "{\"Context\":\"before\",\"Mode\":\"replace\"}", false, token).ConfigureAwait(false)).StatusCode, "Resetting context failed.");
+                using (CancellationTokenSource leave = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    leave.CancelAfter(350);
+                    try
+                    {
+                        await SendAsync(http, "/v1/database/long_db/context/build", "{\"ProviderId\":\"openai\",\"Prompt\":\"Describe it.\"}", acceptEvents, leave.Token).ConfigureAwait(false);
+                        throw new InvalidOperationException("The client should have left before the build finished.");
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                }
+
+                string context = "before";
+                for (int attempt = 0; attempt < 60 && context == "before"; attempt++)
+                {
+                    await Task.Delay(100, token).ConfigureAwait(false);
+                    using JsonDocument detail = JsonDocument.Parse(await http.GetStringAsync("/v1/database/long_db", token).ConfigureAwait(false));
+                    context = detail.RootElement.GetProperty("Context").GetString();
+                }
+
+                True(context != "before", "The build should be saved after the client left (accept events: " + acceptEvents + ").");
+            }
+
+            Equal(before + 2, fake.RequestCount, "Each build should call the provider once.");
         }
 
         #endregion

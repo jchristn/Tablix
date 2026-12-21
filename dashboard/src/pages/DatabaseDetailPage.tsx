@@ -1,19 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { apiFetch, apiFetchLong } from '../api/client';
+import BuildContextModal from '../components/BuildContextModal';
 import ButtonBusyContent from '../components/ButtonBusyContent';
 import ClipboardButton from '../components/ClipboardButton';
 import ConfirmDialog from '../components/ConfirmDialog';
+import CrawlStatusModal from '../components/CrawlStatusModal';
 import DatabaseFormModal from '../components/DatabaseFormModal';
 import IntelligencePanel from '../components/IntelligencePanel';
 import RecordViewModal, { isInteractiveRowClick, type RecordViewRow } from '../components/RecordViewModal';
 import RefreshButton from '../components/RefreshButton';
 import SortableTable, { type SortableColumn } from '../components/SortableTable';
 import StatusModal from '../components/StatusModal';
+import { dismissContextBuild, onContextBuilt, useContextBuild } from '../utils/contextBuilds';
 import { formatElapsed } from '../utils/format';
 import { createTableContextDrafts, mergeTableContextDrafts } from '../utils/tableContextDrafts';
 import type {
-  BuildContextResponse,
   BuildTableContextResponse,
   ChatOptionsResponse,
   ContextUpdateRequest,
@@ -47,10 +49,6 @@ export default function DatabaseDetailPage() {
   const [providers, setProviders] = useState<ModelProviderSummary[]>([]);
   const [defaultProviderId, setDefaultProviderId] = useState('');
   const [buildContextOpen, setBuildContextOpen] = useState(false);
-  const [buildContextPrompt, setBuildContextPrompt] = useState('');
-  const [buildContextProviderId, setBuildContextProviderId] = useState('');
-  const [buildContextBusy, setBuildContextBusy] = useState(false);
-  const [buildContextError, setBuildContextError] = useState('');
   const [connectionTest, setConnectionTest] = useState<DatabaseConnectivityTestResponse | null>(null);
   const [testingConnection, setTestingConnection] = useState(false);
   const [tableContextDrafts, setTableContextDrafts] = useState<Record<string, string>>({});
@@ -65,9 +63,19 @@ export default function DatabaseDetailPage() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [crawlOpen, setCrawlOpen] = useState(false);
+  const contextBuilding = useContextBuild(id)?.Status === 'running';
 
   useEffect(() => { loadDetail(); }, [id]);
   useEffect(() => { loadChatOptions(); }, []);
+  useEffect(() => onContextBuilt(build => {
+    if (build.DatabaseId !== detail?.DatabaseId) return;
+
+    setDetail(previous => previous ? { ...previous, Context: build.Context } : previous);
+    // A build can finish in the background while the user is editing, so their draft stays.
+    if (!editingContext) setContextDraft(build.Context);
+    setContextMessage('Context built and saved.');
+    loadIntelligence(build.DatabaseId);
+  }));
 
   async function loadDetail() {
     try {
@@ -278,60 +286,8 @@ export default function DatabaseDetailPage() {
   }
 
   function openBuildContext() {
-    if (!detail) return;
-
-    setBuildContextPrompt(defaultContextPrompt(detail));
-    setBuildContextProviderId(defaultProviderId || providers[0]?.Id || '');
-    setBuildContextError('');
+    dismissContextBuild(id || '');
     setBuildContextOpen(true);
-  }
-
-  function closeBuildContext() {
-    if (buildContextBusy) return;
-    setBuildContextOpen(false);
-    setBuildContextError('');
-  }
-
-  async function handleBuildContext(e: React.FormEvent) {
-    e.preventDefault();
-    if (!detail) return;
-
-    setBuildContextBusy(true);
-    setBuildContextError('');
-
-    try {
-      const response = await apiFetchLong(`/v1/database/${detail.DatabaseId}/context/build`, {
-        method: 'POST',
-        body: JSON.stringify({
-          ProviderId: buildContextProviderId || null,
-          Prompt: buildContextPrompt,
-        }),
-      });
-
-      if (response.status === 401) {
-        navigate('/login');
-        return;
-      }
-
-      const data = await response.json();
-      if (!response.ok || !data.Success) {
-        const parts = [data.Error, data.Description, data.Message].filter(Boolean);
-        setBuildContextError(parts.length > 0 ? parts.join(': ') : 'Context build failed.');
-        return;
-      }
-
-      const result: BuildContextResponse = data;
-      setDetail(previous => previous ? { ...previous, Context: result.Context } : previous);
-      setContextDraft(result.Context || '');
-      setEditingContext(false);
-      setContextMessage('Context built and saved.');
-      setBuildContextOpen(false);
-      if (detail.DatabaseId) loadIntelligence(detail.DatabaseId);
-    } catch {
-      setBuildContextError('Could not connect to server.');
-    } finally {
-      setBuildContextBusy(false);
-    }
   }
 
   async function handleTestConnection() {
@@ -403,7 +359,7 @@ export default function DatabaseDetailPage() {
       const response = await apiFetchLong(`/v1/database/${detail.DatabaseId}/table-context/${tableId}/build`, {
         method: 'POST',
         body: JSON.stringify({
-          ProviderId: buildContextProviderId || defaultProviderId || providers[0]?.Id || null,
+          ProviderId: defaultProviderId || providers[0]?.Id || null,
           Prompt: defaultTableContextPrompt(detail, table),
           TableIds: [tableId],
         }),
@@ -477,7 +433,7 @@ export default function DatabaseDetailPage() {
             onClick={openBuildContext}
             disabled={!detail.IsCrawled || providers.length === 0}
           >
-            Build Context
+            {contextBuilding ? 'Building...' : 'Build Context'}
           </button>
           <button className="btn-secondary" title="Validate this saved database connection" onClick={handleTestConnection} disabled={testingConnection}>
             {testingConnection ? 'Testing...' : 'Test'}
@@ -506,53 +462,18 @@ export default function DatabaseDetailPage() {
       />
 
       {buildContextOpen && (
-        <div className="modal-backdrop" role="presentation" onClick={closeBuildContext}>
-          <div className="modal-panel context-build-modal" role="dialog" aria-modal="true" aria-labelledby="build-context-title" onClick={event => event.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h3 id="build-context-title">Build Context</h3>
-                <p className="muted-text">{detail.DatabaseId}</p>
-              </div>
-              <button type="button" className="icon-action" aria-label="Close build context dialog" title="Close" onClick={closeBuildContext} disabled={buildContextBusy}>
-                <CloseIcon />
-              </button>
-            </div>
-
-            <form onSubmit={handleBuildContext} className="context-build-form">
-              <div className="form-group">
-                <label title="Select which configured model provider should generate context">Provider</label>
-                <select value={buildContextProviderId} onChange={event => setBuildContextProviderId(event.target.value)} disabled={buildContextBusy || providers.length === 0}>
-                  {providers.map(provider => (
-                    <option key={provider.Id} value={provider.Id}>{provider.Name || provider.Id} - {provider.Model || provider.Type}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label title="Instructions sent to the model along with the last crawled schema">Prompt</label>
-                <textarea
-                  value={buildContextPrompt}
-                  onChange={event => setBuildContextPrompt(event.target.value)}
-                  rows={10}
-                  disabled={buildContextBusy}
-                />
-              </div>
-
-              {buildContextError && <p className="error-text">{buildContextError}</p>}
-
-              <div className="modal-actions">
-                <button type="button" className="btn-secondary" onClick={closeBuildContext} disabled={buildContextBusy}>Close</button>
-                <button type="submit" className="btn-primary" disabled={buildContextBusy || !buildContextPrompt.trim() || !buildContextProviderId}>
-                  {buildContextBusy ? 'Building...' : 'Build and Save'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <BuildContextModal
+          DatabaseId={detail.DatabaseId}
+          DatabaseName={detail.Name || detail.DatabaseId}
+          DefaultPrompt={defaultContextPrompt(detail)}
+          DefaultProviderId={defaultProviderId}
+          Providers={providers}
+          OnClose={() => setBuildContextOpen(false)}
+        />
       )}
 
       {crawlOpen && !error && (
-        <CrawlStatusModal events={crawlEvents} onClose={() => setCrawlOpen(false)} />
+        <CrawlStatusModal Events={crawlEvents} OnClose={() => setCrawlOpen(false)} />
       )}
 
       <StatusModal
@@ -767,71 +688,6 @@ const columnColumns: SortableColumn<TableDetail['Columns'][number]>[] = [
   { Key: 'Default', Label: 'Default', Title: 'Default value expression', Value: col => col.DefaultValue, Render: col => <span className="muted-text">{col.DefaultValue || ''}</span> },
 ];
 
-function CrawlStatusModal({ events, onClose }: { events: CrawlProgressEvent[]; onClose: () => void }) {
-  const logRef = useRef<HTMLDivElement | null>(null);
-  const latest = events[events.length - 1];
-  const percent = Math.max(0, Math.min(100, latest?.Percent ?? 0));
-  const failed = latest?.EventType === 'failed';
-  const completed = latest?.EventType === 'completed';
-
-  useEffect(() => {
-    if (logRef.current) {
-      logRef.current.scrollTop = logRef.current.scrollHeight;
-    }
-  }, [events.length]);
-
-  return (
-    <div className="modal-backdrop status-backdrop" role="presentation" onClick={onClose}>
-      <div className="modal-panel crawl-status-modal" role="dialog" aria-modal="true" aria-labelledby="crawl-status-title" onClick={event => event.stopPropagation()}>
-      <div className="modal-header">
-        <div>
-          <h3 id="crawl-status-title" title="Current schema crawl status">Crawl Status</h3>
-          <p className={failed ? 'error-text' : 'muted-text'} title={latest?.Stage || 'crawl status'} style={{ margin: 0 }}>
-            {latest?.Message || 'Preparing crawl.'}
-          </p>
-        </div>
-        <span className={failed ? 'badge badge-danger' : completed ? 'badge badge-success' : 'badge badge-warning'} title="Latest crawl event state">
-          {failed ? 'Failed' : completed ? 'Complete' : 'Running'}
-        </span>
-      </div>
-
-      <div title={`${percent}% complete`} style={{ height: '8px', backgroundColor: 'var(--bg-tertiary)', borderRadius: '999px', overflow: 'hidden', marginBottom: '12px' }}>
-        <div style={{ width: `${percent}%`, height: '100%', backgroundColor: failed ? 'var(--danger)' : 'var(--accent)', transition: 'width 0.2s ease' }} />
-      </div>
-
-      <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginBottom: latest?.Error ? '10px' : '12px' }}>
-        <span className="muted-text" title="Elapsed crawl time">Elapsed: {formatElapsed(latest?.TotalMs || 0)}</span>
-        {latest?.TableName && <span className="muted-text" title="Table currently examined">Current table: {latest.TableName}</span>}
-        {latest?.TableIndex != null && latest?.TableCount != null && <span className="muted-text" title="Table progress">Table {latest.TableIndex} of {latest.TableCount}</span>}
-        {latest?.TableCount != null && <span className="muted-text" title="Tables discovered">Tables: {latest.TableCount}</span>}
-        {latest?.RelationshipCount != null && <span className="muted-text" title="Declared relationships discovered">Relationships: {latest.RelationshipCount}</span>}
-      </div>
-
-      {latest?.Error && (
-        <p className="error-text" title="Crawl error" style={{ marginBottom: '12px' }}>{latest.Error}</p>
-      )}
-
-      <div className="crawl-event-log" ref={logRef}>
-        {events.map((event, index) => (
-          <div key={`${event.Stage}-${index}`} style={{ display: 'flex', gap: '8px', alignItems: 'baseline', marginBottom: '4px' }}>
-            <span className="muted-text" title="Crawl progress percent" style={{ width: '42px', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>{event.Percent}%</span>
-            <span title={event.Stage} style={{ fontSize: '13px' }}>
-              {event.Message}
-              {event.TableIndex != null && event.TableCount != null && ` (${event.TableIndex}/${event.TableCount})`}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      <div className="modal-actions" style={{ marginTop: '16px' }}>
-        {!failed && !completed && <span className="muted-text crawl-status-note">The crawl continues if you close this dialog.</span>}
-        <button type="button" className="btn-secondary" onClick={onClose} autoFocus>Close</button>
-      </div>
-      </div>
-    </div>
-  );
-}
-
 function defaultContextPrompt(detail: DatabaseDetail) {
   const name = detail.Name || detail.DatabaseName || detail.Filename || detail.DatabaseId;
   return `Analyze the last successful crawl for ${name} and produce concise, durable context for future database chat and MCP usage.
@@ -857,15 +713,6 @@ function selectAvailableProviderId(options: ChatOptionsResponse) {
   }
 
   return options.Providers[0]?.Id || '';
-}
-
-function CloseIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
-    </svg>
-  );
 }
 
 function BackIcon() {

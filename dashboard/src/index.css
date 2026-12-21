@@ -2926,9 +2926,180 @@ code.mono-token {
   width: min(480px, 100%);
 }
 
-.status-modal.wide,
-.crawl-status-modal {
+.status-modal.wide {
   width: min(680px, 100%);
+}
+
+/* One fixed size from the first event to the last. Only the log scrolls. */
+.crawl-status-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  height: min(560px, calc(100dvh - 48px));
+  overflow: hidden;
+}
+
+.crawl-status-heading {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.crawl-status-heading p,
+.crawl-status-facts dd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crawl-status-facts {
+  display: grid;
+  grid-template-columns: 90px 90px 110px minmax(0, 1fr);
+  gap: 12px 16px;
+  margin: 14px 0;
+  font-size: 13px;
+}
+
+.crawl-status-facts > div {
+  min-width: 0;
+}
+
+.crawl-status-facts dt {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.crawl-status-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.crawl-status-modal .crawl-event-log {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  scrollbar-gutter: stable;
+}
+
+.crawl-event {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.crawl-event > .muted-text {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.crawl-status-modal > .modal-actions {
+  margin-top: 16px;
+}
+
+/* ===== Progress ===== */
+.progress-bar {
+  flex: none;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: var(--bg-tertiary);
+}
+
+.progress-bar > div {
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--accent);
+}
+
+.progress-bar.failed > div {
+  background-color: var(--danger);
+}
+
+.progress-bar.indeterminate > div {
+  width: 35%;
+  animation: progress-slide 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes progress-slide {
+  from { margin-inline-start: 0; }
+  to { margin-inline-start: 65%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-bar.indeterminate > div {
+    animation-duration: 6s;
+  }
+}
+
+.elapsed-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.context-build-progress {
+  display: grid;
+  gap: 16px;
+}
+
+.context-build-progress .status-modal-facts {
+  margin: 0;
+}
+
+.context-build-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  background-color: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.context-build-note svg {
+  margin-top: 2px;
+  color: var(--success);
+}
+
+.build-notices {
+  position: fixed;
+  inset-inline-end: 20px;
+  bottom: 20px;
+  z-index: 140;
+  display: grid;
+  gap: 10px;
+  width: min(320px, calc(100vw - 40px));
+}
+
+.build-notice {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background-color: var(--bg-primary);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.build-notice-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.build-notice-header strong {
+  flex: 1;
+}
+
+.build-notice.success .build-notice-header > svg {
+  color: var(--success);
+}
+
+.build-notice.error .build-notice-header > svg {
+  color: var(--danger);
 }
 
 .status-modal-body {
@@ -3159,6 +3330,10 @@ code.mono-token {
 }
 
 @media (max-width: 760px) {
+  .crawl-status-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .intelligence-grid {
     grid-template-columns: 1fr;
   }

@@ -1104,7 +1104,7 @@ Update only the user-supplied database-level context. This is intended for AI-as
 
 ### `POST /v1/database/{id}/context/build`
 
-Generate database context with a configured chat provider and persist it as a database-scope row in `context_records`. The prompt uses the last successful schema crawl; the endpoint returns `409` if the database has not been crawled successfully.
+Generate database context with a configured chat provider and persist it as a database-scope row in `context_records`. The prompt uses the last successful schema crawl; the endpoint returns `409` if the database has not been crawled successfully. Once the model request has been sent, the build finishes and the context is saved even if the client disconnects.
 
 **Path Parameters**
 

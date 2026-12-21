@@ -4,6 +4,7 @@ import { translateTooltip } from '../i18n';
 import { formatElapsed } from '../utils/format';
 import { createTableContextDrafts, mergeTableContextDrafts } from '../utils/tableContextDrafts';
 import { useTableSort } from '../utils/tableSort';
+import ProgressBar from './ProgressBar';
 import RefreshButton from './RefreshButton';
 import SortHeader from './SortHeader';
 import StatusModal from './StatusModal';
@@ -536,6 +537,7 @@ export default function SetupWizard() {
             <h4>Database Context</h4>
             <p className="muted-text">Generate durable context from the latest crawl with the selected provider.</p>
             <p className="muted-text">This operation may take some time, please be patient.</p>
+            {busy && <ProgressBar Label="Building Context" />}
           </section>
         )}
 

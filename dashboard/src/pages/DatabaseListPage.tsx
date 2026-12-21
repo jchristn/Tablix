@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { apiFetch, apiFetchLong } from '../api/client';
+import { apiFetch } from '../api/client';
 import ActionMenu, { EllipsisIcon, openActionMenuFromButton, type ActionMenuState } from '../components/ActionMenu';
+import BuildContextModal from '../components/BuildContextModal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import DatabaseFormModal from '../components/DatabaseFormModal';
 import ExternalServicesCard from '../components/ExternalServicesCard';
@@ -9,8 +10,9 @@ import { isInteractiveRowClick } from '../components/RecordViewModal';
 import RefreshButton from '../components/RefreshButton';
 import SortHeader from '../components/SortHeader';
 import { translateTooltip } from '../i18n';
+import { dismissContextBuild } from '../utils/contextBuilds';
 import { useTableSort } from '../utils/tableSort';
-import type { BuildContextResponse, ChatOptionsResponse, DatabaseSummary, EnumerationResult, ModelProviderSummary } from '../types';
+import type { ChatOptionsResponse, DatabaseSummary, EnumerationResult, ModelProviderSummary } from '../types';
 
 export default function DatabaseListPage() {
   const [databases, setDatabases] = useState<DatabaseSummary[] | null>(null);
@@ -21,11 +23,6 @@ export default function DatabaseListPage() {
   const [page, setPage] = useState(1);
   const [jumpPage, setJumpPage] = useState('');
   const [contextTarget, setContextTarget] = useState<DatabaseSummary | null>(null);
-  const [contextPrompt, setContextPrompt] = useState('');
-  const [contextProviderId, setContextProviderId] = useState('');
-  const [contextBusy, setContextBusy] = useState(false);
-  const [contextError, setContextError] = useState('');
-  const [contextResult, setContextResult] = useState('');
   const [actionMenu, setActionMenu] = useState<DatabaseActionMenuState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DatabaseSummary | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -104,12 +101,8 @@ export default function DatabaseListPage() {
     setActionMenu(null);
     if (providers.length === 0 || !db.IsCrawled) return;
 
+    dismissContextBuild(db.Id);
     setContextTarget(db);
-    setContextPrompt(defaultContextPrompt(db));
-    setContextProviderId(defaultProviderId || providers[0]?.Id || '');
-    setContextBusy(false);
-    setContextError('');
-    setContextResult('');
   }
 
   function openActionMenu(db: DatabaseSummary, e: React.MouseEvent<HTMLButtonElement>) {
@@ -159,49 +152,6 @@ export default function DatabaseListPage() {
       setError('Could not connect to server.');
     } finally {
       setDeleteBusy(false);
-    }
-  }
-
-  function closeBuildContext() {
-    if (contextBusy) return;
-    setContextTarget(null);
-    setContextError('');
-    setContextResult('');
-  }
-
-  async function submitBuildContext(e: React.FormEvent) {
-    e.preventDefault();
-    if (!contextTarget) return;
-
-    setContextBusy(true);
-    setContextError('');
-    setContextResult('');
-
-    try {
-      const response = await apiFetchLong(`/v1/database/${contextTarget.Id}/context/build`, {
-        method: 'POST',
-        body: JSON.stringify({
-          ProviderId: contextProviderId || null,
-          Prompt: contextPrompt,
-        }),
-      });
-
-      if (response.status === 401) { navigate('/login'); return; }
-
-      const data = await response.json();
-      if (!response.ok || !data.Success) {
-        const parts = [data.Error, data.Description, data.Message].filter(Boolean);
-        setContextError(parts.length > 0 ? parts.join(': ') : 'Context build failed.');
-        return;
-      }
-
-      const buildResponse: BuildContextResponse = data;
-      setContextResult(buildResponse.Context || '');
-      await loadDatabases();
-    } catch {
-      setContextError('Could not connect to server.');
-    } finally {
-      setContextBusy(false);
     }
   }
 
@@ -347,55 +297,14 @@ export default function DatabaseListPage() {
       />
 
       {contextTarget && (
-        <div className="modal-backdrop" role="presentation" onClick={closeBuildContext}>
-          <div className="modal-panel context-build-modal" role="dialog" aria-modal="true" aria-labelledby="build-context-title" onClick={event => event.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h3 id="build-context-title">Build Context</h3>
-                <p className="muted-text">{contextTarget.Id}</p>
-              </div>
-              <button type="button" className="icon-action" aria-label="Close build context dialog" title="Close" onClick={closeBuildContext} disabled={contextBusy}>
-                <CloseIcon />
-              </button>
-            </div>
-
-            <form onSubmit={submitBuildContext} className="context-build-form">
-              <div className="form-group">
-                <label title="Select which configured model provider should generate context">Provider</label>
-                <select value={contextProviderId} onChange={event => setContextProviderId(event.target.value)} disabled={contextBusy || providers.length === 0}>
-                  {providers.map(provider => (
-                    <option key={provider.Id} value={provider.Id}>{provider.Name || provider.Id} - {provider.Model || provider.Type}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label title="Instructions sent to the model along with the last crawled schema">Prompt</label>
-                <textarea
-                  value={contextPrompt}
-                  onChange={event => setContextPrompt(event.target.value)}
-                  rows={10}
-                  disabled={contextBusy}
-                />
-              </div>
-
-              {contextError && <p className="error-text">{contextError}</p>}
-              {contextResult && (
-                <div className="context-result">
-                  <strong>Saved context</strong>
-                  <pre>{contextResult}</pre>
-                </div>
-              )}
-
-              <div className="modal-actions">
-                <button type="button" className="btn-secondary" onClick={closeBuildContext} disabled={contextBusy}>Close</button>
-                <button type="submit" className="btn-primary" disabled={contextBusy || !contextPrompt.trim() || !contextProviderId}>
-                  {contextBusy ? 'Building...' : 'Build and Save'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <BuildContextModal
+          DatabaseId={contextTarget.Id}
+          DatabaseName={contextTarget.Name || contextTarget.Id}
+          DefaultPrompt={defaultContextPrompt(contextTarget)}
+          DefaultProviderId={defaultProviderId}
+          Providers={providers}
+          OnClose={() => setContextTarget(null)}
+        />
       )}
     </div>
   );
@@ -434,13 +343,4 @@ function selectAvailableProviderId(options: ChatOptionsResponse) {
   }
 
   return options.Providers[0]?.Id || '';
-}
-
-function CloseIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
-    </svg>
-  );
 }

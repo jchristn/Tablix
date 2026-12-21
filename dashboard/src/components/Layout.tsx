@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Outlet, Navigate, useLocation } from 'react-router-dom';
+import ContextBuildNotices from './ContextBuildNotices';
 import Navbar from './Navbar';
 import SetupWizard from './SetupWizard';
 import Sidebar from './Sidebar';
@@ -35,6 +36,7 @@ export default function Layout() {
         </main>
       </div>
       <SetupWizard />
+      <ContextBuildNotices />
     </div>
   );
 }
