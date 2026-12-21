@@ -72,18 +72,20 @@ namespace Tablix.Server
         private static async Task<ChatQueryExecutionResult> ExecuteOnceAsync(DatabaseEntry database, string query, CancellationToken token)
         {
             Stopwatch stopwatch = Stopwatch.StartNew();
-            string normalizedQuery = QueryValidator.NormalizeSingleStatement(query);
-            string statement = QueryValidator.GetStatementType(normalizedQuery);
-            string validationError = QueryValidator.Validate(normalizedQuery, database.AllowedQueries);
-            if (validationError != null)
+            string statement = QueryValidator.GetStatementType(query);
+
+            // A model writes this SQL, so it is always limited to one statement, even when the database entry allows
+            // several for the REST API and dashboard.
+            QueryValidationResult validation = QueryValidator.Prepare(query, database.Type, database.AllowedQueries);
+            if (!validation.IsValid)
             {
                 stopwatch.Stop();
                 TablixMetrics.RecordQuery(TelemetryNames.SourceChat, statement, TelemetryNames.OutcomeRejected, stopwatch.Elapsed.TotalSeconds, 0);
                 return new ChatQueryExecutionResult
                 {
                     Success = false,
-                    ValidationError = validationError,
-                    Error = validationError,
+                    ValidationError = validation.Error,
+                    Error = validation.Error,
                     TotalMs = stopwatch.Elapsed.TotalMilliseconds
                 };
             }
@@ -91,7 +93,7 @@ namespace Tablix.Server
             try
             {
                 IDatabaseCrawler crawler = CrawlerFactory.Create(database.Type);
-                QueryResult queryResult = await crawler.ExecuteQueryAsync(database, normalizedQuery, token).ConfigureAwait(false);
+                QueryResult queryResult = await crawler.ExecuteQueryAsync(database, validation.Statements[0], token).ConfigureAwait(false);
                 stopwatch.Stop();
                 TablixMetrics.RecordQuery(
                     TelemetryNames.SourceChat,

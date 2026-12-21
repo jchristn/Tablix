@@ -576,6 +576,10 @@ export default function DatabaseDetailPage() {
               </td>
             </tr>
             <tr>
+              <td title="Whether the Query page and REST API may run several statements as one transaction">Multi-Statement Queries</td>
+              <td>{detail.AllowMultiStatement ? <span className="badge badge-warning">Allowed</span> : <span className="muted-text">Not allowed</span>}</td>
+            </tr>
+            <tr>
               <td title="Whether the schema has been successfully crawled">Status</td>
               <td>
                 {detail.IsCrawled

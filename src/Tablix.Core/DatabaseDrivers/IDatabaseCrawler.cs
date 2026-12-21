@@ -1,5 +1,6 @@
 namespace Tablix.Core.DatabaseDrivers
 {
+    using System.Collections.Generic;
     using System.Threading;
     using System.Threading.Tasks;
     using System;
@@ -36,6 +37,16 @@ namespace Tablix.Core.DatabaseDrivers
         /// <param name="token">Cancellation token.</param>
         /// <returns>Query result with data table.</returns>
         Task<QueryResult> ExecuteQueryAsync(DatabaseEntry entry, string query, CancellationToken token = default);
+
+        /// <summary>
+        /// Execute several statements in order on one connection, in one transaction that is rolled back on the first
+        /// failure. A database error in a statement is reported in the result, not thrown.
+        /// </summary>
+        /// <param name="entry">Database connection configuration.</param>
+        /// <param name="statements">Validated statements, without separators or transaction control.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Query result with one entry per statement that ran.</returns>
+        Task<QueryResult> ExecuteBatchAsync(DatabaseEntry entry, IReadOnlyList<string> statements, CancellationToken token = default);
 
         /// <summary>
         /// Test connectivity to the database.

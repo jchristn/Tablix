@@ -42,6 +42,9 @@ namespace Test.Shared
                 {
                     EnumerationSuite(),
                     QueryValidatorSuite(),
+                    TablixSqlSuites.ClassifierSuite(),
+                    TablixSqlSuites.QueryGuardSuite(),
+                    TablixSqlSuites.BatchExecutionSuite(),
                     SettingsClampingSuite(),
                     SettingsSerializationSuite(),
                     SettingsManagerSuite(),
@@ -163,132 +166,132 @@ namespace Test.Shared
                 {
                     Case("QueryValidator", "EmptyQuery", "Empty query returns an error", ct =>
                     {
-                        NotNull(QueryValidator.Validate("", new List<string> { "SELECT" }), "Expected validation error.");
+                        NotNull(QueryValidator.Validate("", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "Expected validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "NullQuery", "Null query returns an error", ct =>
                     {
-                        NotNull(QueryValidator.Validate(null, new List<string> { "SELECT" }), "Expected validation error.");
+                        NotNull(QueryValidator.Validate(null, DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "Expected validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "SemicolonRejected", "Semicolon in query is rejected", ct =>
                     {
-                        string result = QueryValidator.Validate("SELECT 1; SELECT 2", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("SELECT 1; SELECT 2", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Contains(result, "semicolon", "Expected semicolon validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "SelectAllowed", "SELECT query is allowed", ct =>
                     {
-                        Null(QueryValidator.Validate("SELECT * FROM users", new List<string> { "SELECT" }), "SELECT should be allowed.");
+                        Null(QueryValidator.Validate("SELECT * FROM users", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "SELECT should be allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "DeleteNotAllowed", "DELETE query is rejected", ct =>
                     {
-                        string result = QueryValidator.Validate("DELETE FROM users", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("DELETE FROM users", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Contains(result, "DELETE", "Expected DELETE validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "LeadingWhitespace", "Leading whitespace is stripped", ct =>
                     {
-                        Null(QueryValidator.Validate("  SELECT 1", new List<string> { "SELECT" }), "SELECT should be allowed.");
+                        Null(QueryValidator.Validate("  SELECT 1", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "SELECT should be allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "LeadingSingleLineComment", "Leading single-line comment is stripped", ct =>
                     {
-                        Null(QueryValidator.Validate("-- comment\nSELECT 1", new List<string> { "SELECT" }), "SELECT should be allowed.");
+                        Null(QueryValidator.Validate("-- comment\nSELECT 1", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "SELECT should be allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "LeadingBlockComment", "Leading block comment is stripped", ct =>
                     {
-                        Null(QueryValidator.Validate("/* comment */ SELECT 1", new List<string> { "SELECT" }), "SELECT should be allowed.");
+                        Null(QueryValidator.Validate("/* comment */ SELECT 1", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "SELECT should be allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "CaseInsensitive", "Statement matching is case-insensitive", ct =>
                     {
-                        Null(QueryValidator.Validate("select * from users", new List<string> { "SELECT" }), "SELECT should be allowed.");
+                        Null(QueryValidator.Validate("select * from users", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" }), "SELECT should be allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "EmptyAllowedList", "Empty allowed list rejects all", ct =>
                     {
-                        NotNull(QueryValidator.Validate("SELECT 1", new List<string>()), "Expected validation error.");
+                        NotNull(QueryValidator.Validate("SELECT 1", DatabaseTypeEnum.Sqlite, new List<string>()), "Expected validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "InsertAllowed", "INSERT query is allowed when configured", ct =>
                     {
-                        Null(QueryValidator.Validate("INSERT INTO users VALUES (1)", new List<string> { "INSERT" }), "INSERT should be allowed.");
+                        Null(QueryValidator.Validate("INSERT INTO users VALUES (1)", DatabaseTypeEnum.Sqlite, new List<string> { "INSERT" }), "INSERT should be allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "CommentOnlyRejected", "Comment-only query is rejected", ct =>
                     {
-                        string result = QueryValidator.Validate("-- comment only", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("-- comment only", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Contains(result, "empty", "Expected empty-after-comments validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "UnclosedBlockCommentRejected", "Unclosed block comment is rejected", ct =>
                     {
-                        string result = QueryValidator.Validate("/* unfinished comment", new List<string> { "SELECT" });
-                        Contains(result, "empty", "Expected empty-after-comments validation error.");
+                        string result = QueryValidator.Validate("/* unfinished comment", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
+                        Contains(result, "Unterminated block comment", "Expected unterminated comment validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "MultipleLeadingCommentsStripped", "Multiple leading comments are stripped", ct =>
                     {
-                        string result = QueryValidator.Validate("-- one\n/* two */\nSELECT 1", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("-- one\n/* two */\nSELECT 1", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Null(result, "SELECT should be allowed after multiple comments.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "TabAndNewlineWhitespace", "Tabs and newlines before query are stripped", ct =>
                     {
-                        string result = QueryValidator.Validate("\t\r\nSELECT 1", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("\t\r\nSELECT 1", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Null(result, "SELECT should be allowed after whitespace.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "AllowedListCaseInsensitive", "Allowed query list is case-insensitive", ct =>
                     {
-                        string result = QueryValidator.Validate("SELECT 1", new List<string> { "select" });
+                        string result = QueryValidator.Validate("SELECT 1", DatabaseTypeEnum.Sqlite, new List<string> { "select" });
                         Null(result, "Allowed list should be case-insensitive.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "TrailingSemicolonNormalized", "Single trailing statement terminator is normalized", ct =>
                     {
-                        string result = QueryValidator.Validate("SELECT 1;", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("SELECT 1;", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Null(result, "A single trailing statement terminator should be allowed.");
                         Equal("SELECT 1", QueryValidator.NormalizeSingleStatement("SELECT 1; \r\n"), "Trailing terminator should be removed.");
                         return Task.CompletedTask;
                     }),
-                    Case("QueryValidator", "RepeatedTrailingSemicolonRejected", "Repeated trailing semicolons remain rejected", ct =>
+                    Case("QueryValidator", "RepeatedTrailingSemicolonAllowed", "Repeated trailing semicolons are empty statements", ct =>
                     {
-                        string result = QueryValidator.Validate("SELECT 1;;", new List<string> { "SELECT" });
-                        Contains(result, "semicolon", "Expected repeated semicolon validation error.");
+                        string result = QueryValidator.Validate("SELECT 1;;", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
+                        Null(result, "Empty trailing statements should be ignored.");
                         return Task.CompletedTask;
                     }),
-                    Case("QueryValidator", "SemicolonInStringRejected", "Semicolon inside string literal is conservatively rejected", ct =>
+                    Case("QueryValidator", "SemicolonInStringAllowed", "Semicolon inside string literal is not a separator", ct =>
                     {
-                        string result = QueryValidator.Validate("SELECT ';'", new List<string> { "SELECT" });
-                        Contains(result, "semicolon", "Expected conservative semicolon rejection.");
+                        string result = QueryValidator.Validate("SELECT ';'", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
+                        Null(result, "A semicolon inside a string literal must not be treated as a separator.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "WithSelectAllowedWhenSelectAllowed", "CTE SELECT uses SELECT permission", ct =>
                     {
-                        string result = QueryValidator.Validate("WITH x AS (SELECT 1) SELECT * FROM x", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("WITH x AS (SELECT 1) SELECT * FROM x", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Null(result, "WITH SELECT should be allowed when SELECT is allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "WithSelectTrailingSemicolonAllowed", "CTE SELECT allows one trailing semicolon", ct =>
                     {
                         string query = "WITH last_order AS (\n  SELECT Id FROM orders ORDER BY OrderDate DESC LIMIT 1\n)\nSELECT * FROM last_order;";
-                        string result = QueryValidator.Validate(query, new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate(query, DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Null(result, "WITH SELECT with one trailing terminator should be allowed when SELECT is allowed.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "WithDeleteRejectedUnlessDeleteAllowed", "CTE DELETE uses DELETE permission", ct =>
                     {
-                        string result = QueryValidator.Validate("WITH x AS (SELECT 1) DELETE FROM users", new List<string> { "SELECT" });
+                        string result = QueryValidator.Validate("WITH x AS (SELECT 1) DELETE FROM users", DatabaseTypeEnum.Sqlite, new List<string> { "SELECT" });
                         Contains(result, "DELETE", "Expected CTE DELETE validation error.");
                         return Task.CompletedTask;
                     }),
                     Case("QueryValidator", "AllowedListNullRejectsAll", "Null allowed query list rejects all", ct =>
                     {
-                        string result = QueryValidator.Validate("SELECT 1", null);
+                        string result = QueryValidator.Validate("SELECT 1", DatabaseTypeEnum.Sqlite, null);
                         Contains(result, "No query types", "Expected null allowed-list validation error.");
                         return Task.CompletedTask;
                     })
@@ -3354,12 +3357,12 @@ namespace Test.Shared
             return instrumented == null ? crawler : instrumented.Inner;
         }
 
-        private static TestCaseDescriptor Case(string suiteId, string caseId, string displayName, Func<CancellationToken, Task> executeAsync)
+        internal static TestCaseDescriptor Case(string suiteId, string caseId, string displayName, Func<CancellationToken, Task> executeAsync)
         {
             return new TestCaseDescriptor(suiteId, caseId, displayName, executeAsync);
         }
 
-        private static string FindRepositoryRoot()
+        internal static string FindRepositoryRoot()
         {
             DirectoryInfo directory = new DirectoryInfo(AppContext.BaseDirectory);
 
@@ -3522,7 +3525,7 @@ namespace Test.Shared
             return descriptions;
         }
 
-        private static Dictionary<string, Func<object, Task<object>>> RegisteredTools(
+        internal static Dictionary<string, Func<object, Task<object>>> RegisteredTools(
             DatabaseDriverBase persistence,
             CrawlCache crawlCache)
         {
@@ -3539,13 +3542,13 @@ namespace Test.Shared
             return tools;
         }
 
-        private static T ConvertObject<T>(object obj)
+        internal static T ConvertObject<T>(object obj)
         {
             string json = Serializer.SerializeJson(obj);
             return Serializer.DeserializeJson<T>(json);
         }
 
-        private static async Task ConfigureOnlyDatabaseAsync(DatabaseDriverBase persistence, DatabaseEntry entry, CancellationToken token)
+        internal static async Task ConfigureOnlyDatabaseAsync(DatabaseDriverBase persistence, DatabaseEntry entry, CancellationToken token)
         {
             List<DatabaseEntry> databases = await persistence.DatabaseConnections.EnumerateAsync(1000, 0, null, token).ConfigureAwait(false);
             foreach (DatabaseEntry database in databases)
@@ -3571,7 +3574,7 @@ namespace Test.Shared
             }
         }
 
-        private static async Task WithTempPersistenceAsync(Func<DatabaseDriverBase, Task> action)
+        internal static async Task WithTempPersistenceAsync(Func<DatabaseDriverBase, Task> action)
         {
             string filename = GetTempDatabaseFilename();
 
@@ -3704,7 +3707,7 @@ namespace Test.Shared
             AssertOpenApiSchemaHasProperties(schemas, "ChatRequest", "DatabaseId", "ProviderId", "Messages", "Streaming", "PreferNativeToolCalls", "FallbackWhenNativeToolNotCalled");
             AssertOpenApiSchemaHasProperties(schemas, "ChatMessage", "Role", "Content");
             AssertOpenApiSchemaHasProperties(schemas, "ChatResponseResult", "Success", "DatabaseId", "ProviderId", "Message", "Telemetry", "ToolCalls", "VerifiedAnswer", "Ambiguities", "ExecutionPath", "CapabilityNotice", "Error");
-            AssertOpenApiSchemaHasProperties(schemas, "QueryResult", "Success", "DatabaseId", "RowsReturned", "TotalMs", "Data", "Error");
+            AssertOpenApiSchemaHasProperties(schemas, "QueryResult", "Success", "DatabaseId", "RowsReturned", "RowsAffected", "TotalMs", "Data", "Error", "Statements", "RolledBack");
             AssertOpenApiSchemaHasProperties(schemas, "DatabaseContextUpdateResponse", "Success", "DatabaseId", "Context", "Mode");
             AssertOpenApiSchemaHasProperties(schemas, "EnumerationResultOfModelProviderSummary", "Success", "MaxResults", "Skip", "TotalRecords", "RecordsRemaining", "EndOfResults", "NextSkip", "TotalMs", "Objects");
 
@@ -3762,7 +3765,7 @@ namespace Test.Shared
             throw new InvalidOperationException("OpenAPI route '" + method.ToUpperInvariant() + " " + path + "' missing query parameter '" + name + "'.");
         }
 
-        private static async Task WithCustomSqliteDatabaseAsync(string setupSql, Func<DatabaseEntry, Task> action)
+        internal static async Task WithCustomSqliteDatabaseAsync(string setupSql, Func<DatabaseEntry, Task> action)
         {
             string tempDbPath = Path.Combine(Path.GetTempPath(), "tablix_custom_" + Guid.NewGuid().ToString("N") + ".db");
 
@@ -3886,37 +3889,37 @@ namespace Test.Shared
             }
         }
 
-        private static void Equal<T>(T expected, T actual, string message)
+        internal static void Equal<T>(T expected, T actual, string message)
         {
             if (!EqualityComparer<T>.Default.Equals(expected, actual))
                 throw new InvalidOperationException(message + " Expected '" + expected + "' but got '" + actual + "'.");
         }
 
-        private static void True(bool condition, string message)
+        internal static void True(bool condition, string message)
         {
             if (!condition)
                 throw new InvalidOperationException(message);
         }
 
-        private static void False(bool condition, string message)
+        internal static void False(bool condition, string message)
         {
             if (condition)
                 throw new InvalidOperationException(message);
         }
 
-        private static void Null(object value, string message)
+        internal static void Null(object value, string message)
         {
             if (value != null)
                 throw new InvalidOperationException(message);
         }
 
-        private static void NotNull(object value, string message)
+        internal static void NotNull(object value, string message)
         {
             if (value == null)
                 throw new InvalidOperationException(message);
         }
 
-        private static void Contains(string value, string expectedSubstring, string message)
+        internal static void Contains(string value, string expectedSubstring, string message)
         {
             if (value == null || !value.Contains(expectedSubstring, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(message);

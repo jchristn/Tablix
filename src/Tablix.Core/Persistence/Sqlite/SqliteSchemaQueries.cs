@@ -71,6 +71,15 @@ namespace Tablix.Core.Persistence.Sqlite
                         "ALTER TABLE model_providers ADD COLUMN unhealthy_threshold INTEGER NOT NULL DEFAULT 2",
                         "ALTER TABLE model_providers ADD COLUMN health_check_use_auth INTEGER NOT NULL DEFAULT 0"
                     }
+                },
+                new SchemaMigration
+                {
+                    Version = 4,
+                    Description = "Add database multi-statement query setting",
+                    Statements = new List<string>
+                    {
+                        "ALTER TABLE database_connections ADD COLUMN allow_multi_statement INTEGER NOT NULL DEFAULT 0"
+                    }
                 }
             };
         }

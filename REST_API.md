@@ -129,6 +129,7 @@ Paginated responses use `EnumerationResult<T>` fields:
 | `Schema` | string or null | Schema to crawl, usually `public`, `dbo`, or `main` |
 | `Filename` | string or null | SQLite file path |
 | `AllowedQueries` | string[] | Allowed SQL statement types |
+| `AllowMultiStatement` | boolean | Whether `POST /v1/database/{id}/query` may run several statements as one transaction. Default `false`; a `PUT` that omits it resets it to `false` |
 | `Context` | string or null | Human-authored or curated database context persisted as a database-scope `context_records` row |
 
 ### DatabaseSummary
@@ -148,6 +149,7 @@ Paginated responses use `EnumerationResult<T>` fields:
 | `Schema` | string or null | Schema name |
 | `Filename` | string or null | SQLite file path |
 | `AllowedQueries` | string[] | Allowed SQL statement types |
+| `AllowMultiStatement` | boolean | Whether `POST /v1/database/{id}/query` may run several statements as one transaction. Default `false`; a `PUT` that omits it resets it to `false` |
 | `Context` | string or null | Saved database context from database-scope `context_records` |
 | `IsCrawled` | boolean | Whether cached schema crawl succeeded |
 | `CrawlError` | string or null | Last crawl error, if any |
@@ -190,6 +192,7 @@ Paginated responses use `EnumerationResult<T>` fields:
 | `HasPassword` | boolean | Whether a password is configured |
 | `Filename` | string or null | SQLite file path |
 | `AllowedQueries` | string[] | Allowed SQL statement types |
+| `AllowMultiStatement` | boolean | Whether `POST /v1/database/{id}/query` may run several statements as one transaction. Default `false`; a `PUT` that omits it resets it to `false` |
 
 ### Table Geometry
 
@@ -1359,7 +1362,7 @@ If the crawl completes in degraded state, the terminal event is `failed`, `Termi
 
 ### `POST /v1/database/{id}/query`
 
-Execute a SQL query against a database.
+Execute a SQL query against a database. When the database sets `AllowMultiStatement`, `Query` may hold several statements separated by semicolons; see [Multi-Statement Queries](#multi-statement-queries).
 
 **Path Parameters**
 
@@ -1382,6 +1385,7 @@ Execute a SQL query against a database.
   "Success": true,
   "DatabaseId": "db_sample_sqlite",
   "RowsReturned": 3,
+  "RowsAffected": null,
   "TotalMs": 12.5,
   "Data": {
     "Columns": [
@@ -1395,26 +1399,65 @@ Execute a SQL query against a database.
       { "Id": 3, "Name": "Charlie", "Email": "charlie@example.com" }
     ]
   },
-  "Error": null
+  "Error": null,
+  "Statements": null,
+  "RolledBack": null
 }
 ```
+
+`RowsAffected` is the count reported by the database driver, or `null` for statements that do not report one, such as `SELECT`. MySQL counts matched rows for an `UPDATE`, even when a row already held the new values.
 
 **Errors**
 
 | Status | Condition |
 |--------|-----------|
 | 400 | Query is missing or empty |
-| 403 | Statement type not in the database's `AllowedQueries` list |
+| 403 | A statement needs an operation missing from the database's `AllowedQueries`, could not be parsed, or is one of several when `AllowMultiStatement` is off |
 | 404 | Database ID not found |
-| 500 | Query execution failed (e.g. syntax error, unknown column) |
+| 500 | Query execution failed (e.g. syntax error, unknown column). For a multi-statement query the body is a `QueryResult` with `Statements` and `RolledBack` |
 
 **Query Validation Rules**
 
-- Only statement types listed in the database's `AllowedQueries` are permitted
-- A single trailing SQL terminator is removed before validation and execution
-- Multi-statement queries with embedded or repeated semicolons are rejected
-- Leading SQL comments are stripped before validation
-- This is a heuristic safeguard, not a security boundary; always use database-level permissions for production safety
+- Every statement is tokenized with the database engine's own quoting and comment rules, so a semicolon inside a string, comment, or quoted name is not a separator
+- The statement type must be listed in `AllowedQueries`, and so must every write found inside it: a CTE that deletes needs `DELETE`, `SELECT ... INTO` needs `CREATE`, `SELECT ... FOR UPDATE` needs `UPDATE`, a side-effecting function such as `nextval` needs `CALL`, a dangerous one such as `pg_terminate_backend` or `xp_cmdshell` needs `EXEC`, and a second T-SQL statement without a separator needs its own type
+- Text that cannot be tokenized or recognized is rejected, as are MySQL executable comments (`/*! ... */`)
+- Trailing semicolons are ignored. More than one statement is rejected unless the database sets `AllowMultiStatement`, and always rejected from MCP and chat
+- This is a heuristic safeguard, not a security boundary: it cannot see what user-defined functions, procedures, or triggers do. Always use database-level permissions for production safety
+
+#### Multi-Statement Queries
+
+With `AllowMultiStatement` enabled:
+
+- Every statement is validated before any of them runs.
+- The statements run in order on one connection, in one transaction managed by Tablix. The first failure stops the batch and rolls it back.
+- An opening `START TRANSACTION` or `BEGIN` paired with a closing `COMMIT` is accepted and removed. Any other transaction control (`ROLLBACK`, `SAVEPOINT`, `SET autocommit`, and similar) is rejected.
+- MySQL commits implicitly when it runs DDL such as `CREATE` or `ALTER`, so a batch that contains DDL cannot be fully rolled back there. `RolledBack` is `false` in that case.
+- Statements are sent one at a time, so a T-SQL variable declared in one statement is not visible in the next. Procedure and trigger bodies that contain semicolons are not supported.
+
+```json
+{
+  "Query": "START TRANSACTION; UPDATE users SET Active = 1 WHERE Id = 1; SELECT COUNT(*) AS total FROM users; COMMIT;"
+}
+```
+
+`Statements` has one entry per statement that ran. `RowsReturned` and `RowsAffected` are totals, and `Data` is the last result set.
+
+```json
+{
+  "Success": true,
+  "DatabaseId": "db_sample_sqlite",
+  "RowsReturned": 1,
+  "RowsAffected": 1,
+  "TotalMs": 4.2,
+  "Data": { "Columns": [ { "Name": "total", "Type": "Object" } ], "Rows": [ { "total": 5 } ] },
+  "Error": null,
+  "Statements": [
+    { "Index": 1, "StatementType": "UPDATE", "Success": true, "RowsReturned": 0, "RowsAffected": 1, "TotalMs": 1.1, "Data": null, "Error": null },
+    { "Index": 2, "StatementType": "SELECT", "Success": true, "RowsReturned": 1, "RowsAffected": null, "TotalMs": 0.6, "Data": { "Columns": [ { "Name": "total", "Type": "Object" } ], "Rows": [ { "total": 5 } ] }, "Error": null }
+  ],
+  "RolledBack": null
+}
+```
 
 ---
 

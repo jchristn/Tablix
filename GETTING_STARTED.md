@@ -258,6 +258,8 @@ SELECT
 
 Only add `INSERT`, `UPDATE`, or `DELETE` when you intentionally want Tablix to permit those operations.
 
+To run scripts of several statements on the **Query** page, edit the database and enable **Multi-Statement Queries**. The statements run as one transaction, and each one must still be an allowed query type. Chat and MCP always run one statement at a time.
+
 ## Step 5: Crawl the Database
 
 Crawling discovers schema geometry:

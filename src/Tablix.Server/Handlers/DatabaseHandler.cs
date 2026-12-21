@@ -149,7 +149,8 @@ namespace Tablix.Server.Handlers
                 User = entry.User,
                 Password = entry.Password,
                 Filename = entry.Filename,
-                AllowedQueries = new List<string>(entry.AllowedQueries)
+                AllowedQueries = new List<string>(entry.AllowedQueries),
+                AllowMultiStatement = entry.AllowMultiStatement
             };
         }
 
@@ -666,13 +667,16 @@ namespace Tablix.Server.Handlers
             }
 
             long start = Stopwatch.GetTimestamp();
-            string normalizedQuery = QueryValidator.NormalizeSingleStatement(queryRequest.Query);
-            string statement = QueryValidator.GetStatementType(normalizedQuery);
 
-            // Validate query against allowed types
-            string validationError = QueryValidator.Validate(normalizedQuery, entry.AllowedQueries);
-            if (validationError != null)
+            // Every statement must be permitted before any of them runs.
+            QueryValidationResult validation = QueryValidator.Prepare(queryRequest.Query, entry.Type, entry.AllowedQueries, entry.AllowMultiStatement);
+            string statement = validation.IsMultiStatement ? TelemetryNames.StatementBatch : QueryValidator.GetStatementType(queryRequest.Query);
+            if (!validation.IsValid)
             {
+                string validationError = validation.Error;
+                if (validation.IsMultiStatement && !entry.AllowMultiStatement)
+                    validationError += " To run several statements as one transaction, enable AllowMultiStatement for this database.";
+
                 TablixMetrics.RecordQuery(TelemetryNames.SourceRest, statement, TelemetryNames.OutcomeRejected, TablixMetrics.SecondsSince(start), 0);
                 req.Http.Response.StatusCode = 403;
                 return new ApiErrorResponse(ApiErrorEnum.Forbidden, validationError);
@@ -681,7 +685,12 @@ namespace Tablix.Server.Handlers
             try
             {
                 IDatabaseCrawler crawler = CrawlerFactory.Create(entry.Type);
-                QueryResult result = await crawler.ExecuteQueryAsync(entry, normalizedQuery).ConfigureAwait(false);
+                QueryResult result = validation.IsMultiStatement
+                    ? await crawler.ExecuteBatchAsync(entry, validation.Statements, req.CancellationToken).ConfigureAwait(false)
+                    : await crawler.ExecuteQueryAsync(entry, validation.Statements[0]).ConfigureAwait(false);
+
+                // A failed batch keeps its per-statement results, with the same status as a failed single statement.
+                if (result != null && !result.Success) req.Http.Response.StatusCode = 500;
                 TablixMetrics.RecordQuery(
                     TelemetryNames.SourceRest,
                     statement,

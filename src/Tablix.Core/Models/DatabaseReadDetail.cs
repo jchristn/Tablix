@@ -58,6 +58,13 @@ namespace Tablix.Core.Models
             set { _AllowedQueries = value ?? new List<string>(); }
         }
 
+        /// <summary>
+        /// Whether the REST query endpoint and dashboard Query page may run several statements in one query, as a single
+        /// transaction. Every statement must still be permitted by AllowedQueries. MCP and chat are never affected: they
+        /// always run one statement at a time. Default false.
+        /// </summary>
+        public bool AllowMultiStatement { get; set; } = false;
+
         #endregion
 
         #region Private-Members

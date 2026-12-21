@@ -999,7 +999,7 @@
                 "query"
               ]
             },
-            "description": "Execute a SQL query against a database. The query must be a single statement (no semicolons) and the statement type must be in the database's AllowedQueries list. Returns 403 if the statement type is not allowed, 500 if execution fails (with the error in the Description field)."
+            "description": "Execute a SQL query against a database. The query must be a single statement unless the database sets AllowMultiStatement, in which case several statements separated by semicolons run as one transaction. Every operation must be in the database's AllowedQueries list. Returns 403 if an operation is not allowed, 500 if execution fails (with the error in the Description field)."
           }
         }
       ]

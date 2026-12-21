@@ -3,6 +3,9 @@ namespace Tablix.Core.Helpers
     using System;
     using System.Collections.Generic;
     using System.Linq;
+    using Tablix.Core.Enums;
+    using Tablix.Core.Models;
+    using Tablix.Core.Sql;
 
     /// <summary>
     /// Validates SQL queries against allowed statement types.
@@ -17,53 +20,95 @@ namespace Tablix.Core.Helpers
             "replace", "pragma", "explain", "show", "describe", "exec", "call"
         };
 
+        // Statements that would end, nest, or reconfigure the transaction Tablix opens around a batch.
+        private static readonly HashSet<string> _TransactionControl = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "BEGIN", "START", "COMMIT", "ROLLBACK", "END", "ABORT", "SAVEPOINT", "SAVE", "RELEASE", "XA"
+        };
+
         #endregion
 
         #region Public-Methods
 
         /// <summary>
-        /// Validate a SQL query against the allowed query types for a database.
+        /// Validate SQL text and split it into the statements to execute. Every statement, and every write found inside
+        /// one (a CTE that deletes, a second T-SQL statement without a separator, SELECT ... INTO, a side-effecting
+        /// function), must be permitted before anything may run. In a batch, a surrounding START TRANSACTION or BEGIN and
+        /// COMMIT pair is removed, because the batch always runs in a transaction that Tablix owns.
+        /// </summary>
+        /// <param name="query">SQL text.</param>
+        /// <param name="databaseType">Database engine, which decides quoting, comment, and separator rules.</param>
+        /// <param name="allowedQueries">Allowed SQL statement types (e.g. SELECT, INSERT).</param>
+        /// <param name="allowMultiStatement">Whether more than one statement is permitted.</param>
+        /// <returns>Validation result. Never null.</returns>
+        public static QueryValidationResult Prepare(string query, DatabaseTypeEnum databaseType, List<string> allowedQueries, bool allowMultiStatement = false)
+        {
+            if (String.IsNullOrWhiteSpace(query))
+                return QueryValidationResult.Rejected("Query cannot be empty.");
+
+            if (allowedQueries == null || allowedQueries.Count == 0)
+                return QueryValidationResult.Rejected("No query types are permitted for this database.");
+
+            List<List<SqlToken>> statements;
+            List<string> texts;
+            try
+            {
+                List<SqlToken> tokens = SqlTokenizer.Tokenize(query, databaseType, false);
+                statements = StatementClassifier.SplitStatements(tokens);
+                texts = SliceStatements(query, tokens);
+            }
+            catch (SqlParseException ex)
+            {
+                return QueryValidationResult.Rejected("Query could not be parsed: " + ex.Message);
+            }
+
+            if (statements.Count == 0)
+                return QueryValidationResult.Rejected("Query is empty after removing comments.");
+
+            bool isBatch = statements.Count > 1;
+            if (isBatch && !allowMultiStatement)
+            {
+                QueryValidationResult rejected = QueryValidationResult.Rejected("Multi-statement queries are not supported. Send one statement at a time, without semicolons between statements.");
+                rejected.IsMultiStatement = true;
+                return rejected;
+            }
+
+            if (isBatch)
+            {
+                string transactionError = UnwrapTransaction(statements, texts);
+                if (transactionError != null)
+                {
+                    QueryValidationResult rejected = QueryValidationResult.Rejected(transactionError);
+                    rejected.IsMultiStatement = true;
+                    return rejected;
+                }
+            }
+
+            HashSet<string> allowed = new HashSet<string>(allowedQueries.Select(StatementClassifier.NormalizeOperation), StringComparer.Ordinal);
+            for (int i = 0; i < statements.Count; i++)
+            {
+                string error = CheckPermitted(statements[i], databaseType, allowed, allowedQueries);
+                if (error == null) continue;
+
+                QueryValidationResult rejected = QueryValidationResult.Rejected(isBatch ? "Statement " + (i + 1) + ": " + error : error);
+                rejected.IsMultiStatement = isBatch;
+                return rejected;
+            }
+
+            return new QueryValidationResult { Statements = texts, IsMultiStatement = isBatch };
+        }
+
+        /// <summary>
+        /// Validate a single SQL statement against the allowed query types for a database.
         /// Returns null if valid, or an error message if invalid.
         /// </summary>
         /// <param name="query">SQL query string.</param>
+        /// <param name="databaseType">Database engine.</param>
         /// <param name="allowedQueries">List of allowed SQL statement types (e.g. SELECT, INSERT).</param>
         /// <returns>Null if valid, error message if invalid.</returns>
-        public static string Validate(string query, List<string> allowedQueries)
+        public static string Validate(string query, DatabaseTypeEnum databaseType, List<string> allowedQueries)
         {
-            if (String.IsNullOrWhiteSpace(query))
-                return "Query cannot be empty.";
-
-            if (allowedQueries == null || allowedQueries.Count == 0)
-                return "No query types are permitted for this database.";
-
-            query = NormalizeSingleStatement(query);
-
-            // Reject multi-statement input
-            if (query.Contains(';'))
-                return "Multi-statement queries are not supported. Remove semicolons from your query.";
-
-            // Strip leading whitespace and SQL comments
-            string stripped = StripLeadingComments(query).TrimStart();
-
-            if (String.IsNullOrWhiteSpace(stripped))
-                return "Query is empty after removing comments.";
-
-            // Extract the leading keyword
-            string firstWord = GetEffectiveStatementKeyword(stripped);
-
-            if (String.IsNullOrEmpty(firstWord))
-                return "Unable to determine query type.";
-
-            string normalizedKeyword = firstWord.ToUpperInvariant();
-
-            // Check against allowed list
-            bool isAllowed = allowedQueries.Any(a =>
-                String.Equals(a, normalizedKeyword, StringComparison.OrdinalIgnoreCase));
-
-            if (!isAllowed)
-                return "Query type '" + normalizedKeyword + "' is not permitted. Allowed types: " + String.Join(", ", allowedQueries) + ".";
-
-            return null;
+            return Prepare(query, databaseType, allowedQueries).Error;
         }
 
         /// <summary>
@@ -96,6 +141,18 @@ namespace Tablix.Core.Helpers
         }
 
         /// <summary>
+        /// Get the upper-case keyword that decides what a statement does, looking past leading comments and CTEs.
+        /// </summary>
+        /// <param name="query">Single SQL statement. May be null.</param>
+        /// <returns>Keyword, or null when there is none.</returns>
+        public static string GetStatementKeyword(string query)
+        {
+            if (String.IsNullOrWhiteSpace(query)) return null;
+            string keyword = GetEffectiveStatementKeyword(StripLeadingComments(query).TrimStart().TrimStart('('));
+            return String.IsNullOrEmpty(keyword) ? null : keyword.ToUpperInvariant();
+        }
+
+        /// <summary>
         /// Normalize a single SQL statement for validation and execution.
         /// </summary>
         /// <param name="query">SQL query string.</param>
@@ -115,6 +172,93 @@ namespace Tablix.Core.Helpers
         #endregion
 
         #region Private-Methods
+
+        private static string CheckPermitted(List<SqlToken> statement, DatabaseTypeEnum databaseType, HashSet<string> allowed, List<string> allowedQueries)
+        {
+            StatementVerdict verdict = StatementClassifier.ClassifyStatement(statement, databaseType);
+            if (!verdict.Recognized || verdict.Operations.Count == 0)
+                return "Unable to determine query type (" + verdict.Reason + ").";
+
+            foreach (string operation in verdict.Operations)
+            {
+                if (allowed.Contains(operation)) continue;
+
+                string cause = operation == verdict.Operations[0] ? String.Empty : " The statement does more than its leading keyword says: " + verdict.Reason + ".";
+                return "Query type '" + operation + "' is not permitted. Allowed types: " + String.Join(", ", allowedQueries) + "." + cause;
+            }
+
+            return null;
+        }
+
+        private static List<string> SliceStatements(string query, List<SqlToken> tokens)
+        {
+            List<string> texts = new List<string>();
+            int start = -1;
+            foreach (SqlToken token in tokens)
+            {
+                if (!token.IsSymbol(';'))
+                {
+                    if (start < 0) start = token.Position;
+                    continue;
+                }
+
+                if (start >= 0) texts.Add(query.Substring(start, token.Position - start).TrimEnd());
+                start = -1;
+            }
+
+            if (start >= 0) texts.Add(query.Substring(start).TrimEnd());
+            return texts;
+        }
+
+        /// <summary>
+        /// Remove a matching outer BEGIN/COMMIT pair and refuse any other transaction control.
+        /// </summary>
+        /// <returns>Null on success, otherwise the reason for rejection.</returns>
+        private static string UnwrapTransaction(List<List<SqlToken>> statements, List<string> texts)
+        {
+            bool opens = IsTransactionBoundary(statements[0], "BEGIN") || IsStartTransaction(statements[0]);
+            List<SqlToken> last = statements[statements.Count - 1];
+            bool closes = IsTransactionBoundary(last, "COMMIT") || IsTransactionBoundary(last, "END");
+            if (opens && closes)
+            {
+                statements.RemoveAt(statements.Count - 1);
+                statements.RemoveAt(0);
+                texts.RemoveAt(texts.Count - 1);
+                texts.RemoveAt(0);
+                if (statements.Count == 0) return "The transaction contains no statements.";
+            }
+
+            for (int i = 0; i < statements.Count; i++)
+            {
+                if (IsTransactionControl(statements[i]))
+                    return "'" + texts[i] + "' is not supported here. A multi-statement query always runs in one transaction managed by Tablix; the only transaction statements allowed are an opening START TRANSACTION or BEGIN paired with a closing COMMIT.";
+            }
+
+            return null;
+        }
+
+        private static bool IsStartTransaction(List<SqlToken> statement)
+        {
+            return statement.Count == 2 && statement[0].IsWord("START") && statement[1].IsWord("TRANSACTION");
+        }
+
+        private static bool IsTransactionBoundary(List<SqlToken> statement, string keyword)
+        {
+            if (!statement[0].IsWord(keyword)) return false;
+            return statement.Count == 1
+                || (statement.Count == 2 && (statement[1].IsWord("TRANSACTION") || statement[1].IsWord("TRAN") || statement[1].IsWord("WORK")));
+        }
+
+        private static bool IsTransactionControl(List<SqlToken> statement)
+        {
+            if (statement[0].Kind != SqlTokenKindEnum.Word) return false;
+            if (_TransactionControl.Contains(statement[0].Text)) return true;
+            return statement[0].IsWord("SET") && statement.Any(token =>
+                token.IsWord("TRANSACTION")
+                || token.IsWord("AUTOCOMMIT")
+                || token.IsWord("IMPLICIT_TRANSACTIONS")
+                || (token.Kind == SqlTokenKindEnum.Variable && token.Text.EndsWith("autocommit", StringComparison.OrdinalIgnoreCase)));
+        }
 
         private static string GetEffectiveStatementKeyword(string sql)
         {

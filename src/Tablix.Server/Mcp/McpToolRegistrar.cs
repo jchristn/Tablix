@@ -379,21 +379,21 @@ namespace Tablix.Server.Mcp
                         return (object)new QueryResult { Success = false, DatabaseId = request.DatabaseId, Error = "Database '" + request.DatabaseId + "' not found" };
 
                     long start = Stopwatch.GetTimestamp();
-                    string normalizedQuery = QueryValidator.NormalizeSingleStatement(request.Query);
-                    string statement = QueryValidator.GetStatementType(normalizedQuery);
+                    string statement = QueryValidator.GetStatementType(request.Query);
 
-                    // Validate query against allowed types
-                    string validationError = QueryValidator.Validate(normalizedQuery, entry.AllowedQueries);
-                    if (validationError != null)
+                    // A model writes this SQL, so it is always limited to one statement, even when the database
+                    // entry allows several for the REST API and dashboard.
+                    QueryValidationResult validation = QueryValidator.Prepare(request.Query, entry.Type, entry.AllowedQueries);
+                    if (!validation.IsValid)
                     {
                         TablixMetrics.RecordQuery(TelemetryNames.SourceMcp, statement, TelemetryNames.OutcomeRejected, TablixMetrics.SecondsSince(start), 0);
-                        return (object)new QueryResult { Success = false, DatabaseId = request.DatabaseId, Error = validationError };
+                        return (object)new QueryResult { Success = false, DatabaseId = request.DatabaseId, Error = validation.Error };
                     }
 
                     try
                     {
                         IDatabaseCrawler crawler = CrawlerFactory.Create(entry.Type);
-                        QueryResult result = await crawler.ExecuteQueryAsync(entry, normalizedQuery).ConfigureAwait(false);
+                        QueryResult result = await crawler.ExecuteQueryAsync(entry, validation.Statements[0]).ConfigureAwait(false);
                         TablixMetrics.RecordQuery(
                             TelemetryNames.SourceMcp,
                             statement,

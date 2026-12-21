@@ -172,7 +172,7 @@ Every metric label takes values from a fixed set. Identifiers and free text (dat
 | `phase` | `native`, `fallback` |
 | `source` (query) | `rest`, `mcp`, `chat` |
 | `source` (context write) | `user`, `mcp`, `chat`, `model`, `other` |
-| `statement` | `select`, `insert`, `update`, `delete`, `merge`, `create`, `alter`, `drop`, `truncate`, `replace`, `pragma`, `explain`, `show`, `describe`, `exec`, `call`, `other` |
+| `statement` | `select`, `insert`, `update`, `delete`, `merge`, `create`, `alter`, `drop`, `truncate`, `replace`, `pragma`, `explain`, `show`, `describe`, `exec`, `call`, `batch` (a multi-statement query, counted once), `other` |
 | `scope` | `database`, `table` |
 | `state` | `crawled`, `degraded` (crawl cache); `healthy`, `unhealthy`, `unmonitored` (providers) |
 | `result` | `hit`, `miss` |

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { apiFetch } from '../api/client';
 import ResultActions from '../components/ResultActions';
 import RecordViewModal, { isInteractiveRowClick } from '../components/RecordViewModal';
-import type { DatabaseEntry, EnumerationResult, QueryResult } from '../types';
+import type { DatabaseEntry, EnumerationResult, QueryResult, SerializableDataTable, StatementResult } from '../types';
 
 export default function QueryPage() {
   const navigate = useNavigate();
@@ -42,13 +42,16 @@ export default function QueryPage() {
     try {
       const response = await apiFetch(`/v1/database/${selectedDb}/query`, {
         method: 'POST',
-        body: JSON.stringify({ Query: query.replace(/;\s*$/, '') }),
+        body: JSON.stringify({ Query: query }),
       });
 
       if (response.status === 401) { navigate('/login'); return; }
 
       const data = await response.json();
       if (response.ok && data.Success) {
+        setResult(data);
+      } else if (data.Statements) {
+        setError(data.Error || 'Query failed.');
         setResult(data);
       } else {
         const parts = [data.Error, data.Description].filter(Boolean);
@@ -61,6 +64,8 @@ export default function QueryPage() {
     }
   }
 
+  const allowMultiStatement = !!databases.find(db => db.Id === selectedDb)?.AllowMultiStatement;
+  const statements = result?.Statements || null;
   const columns = result?.Data?.Columns || [];
   const rows = result?.Data?.Rows || [];
   const resultJson = result ? JSON.stringify(result, null, 2) : '';
@@ -84,14 +89,15 @@ export default function QueryPage() {
           </div>
 
           <div className="form-group">
-            <label title="Enter a single SQL statement to execute">SQL Query</label>
+            <label title={allowMultiStatement ? 'Enter one or more SQL statements separated by semicolons' : 'Enter a single SQL statement to execute'}>SQL Query</label>
             <textarea
               rows={6}
               value={query}
               onChange={e => setQuery(e.target.value)}
-              title="Single SQL statement — trailing semicolons are automatically removed"
+              title={allowMultiStatement ? 'Several statements run in order as one transaction, which is rolled back if any of them fails' : 'Single SQL statement'}
               placeholder="SELECT * FROM users LIMIT 10"
             />
+            {allowMultiStatement && <p className="muted-text">Several statements run as one transaction and are rolled back if any of them fails.</p>}
           </div>
 
           <button type="submit" className="btn-primary" title="Execute the query against the selected database" disabled={executing || !selectedDb}>
@@ -107,53 +113,15 @@ export default function QueryPage() {
           <div className="result-header">
             <div style={{ display: 'flex', gap: '16px' }}>
               <span className="muted-text" title="Number of rows returned by the query">{result.RowsReturned} row(s)</span>
+              {result.RowsAffected != null && <span className="muted-text" title="Number of rows affected, as reported by the database">{result.RowsAffected} row(s) affected</span>}
               <span className="muted-text" title="Query execution time in milliseconds">{result.TotalMs.toFixed(1)} ms</span>
             </div>
             <ResultActions jsonText={resultJson} csvText={resultCsv} filenameBase={`${selectedDb}-query-results`} />
           </div>
 
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ borderCollapse: 'collapse', border: '1px solid var(--border-color)' }}>
-              <thead>
-                <tr>
-                  {columns.map(col => (
-                    <th key={col.Name} title={col.Name + ' (' + col.Type + ')'} style={{ border: '1px solid var(--border-color)' }}>{col.Name}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, i) => (
-                  <tr
-                    key={i}
-                    title="Click to view result row"
-                    style={{ cursor: 'pointer' }}
-                    onClick={event => {
-                      if (isInteractiveRowClick(event)) return;
-                      setViewRow({ Index: i + 1, Row: row });
-                    }}
-                  >
-                    {columns.map(col => {
-                      const raw = row[col.Name];
-                      const isNull = raw === null || raw === undefined;
-                      const text = isNull ? null : String(raw);
-                      return (
-                        <td key={col.Name} title={isNull ? 'NULL' : text!} style={{
-                          fontFamily: 'var(--font-mono)', fontSize: '13px',
-                          border: '1px solid var(--border-color)',
-                          maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
-                        }}>
-                          {isNull ? <span className="muted-text">NULL</span> : text}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-                {rows.length === 0 && (
-                  <tr><td colSpan={columns.length || 1} className="muted-text" style={{ textAlign: 'center' }}>No rows returned.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          {statements
+            ? statements.map(statement => <StatementSection key={statement.Index} Statement={statement} RolledBack={!!result.RolledBack} OnRowClick={setViewRow} />)
+            : <ResultTable Data={result.Data} OnRowClick={setViewRow} />}
         </div>
       )}
 
@@ -161,7 +129,7 @@ export default function QueryPage() {
         Open={viewRow != null}
         Title={`Result Row ${viewRow?.Index || ''}`.trim()}
         Subtitle={selectedDb}
-        Rows={viewRow ? columns.map(column => ({ Label: column.Name, Value: viewRow.Row[column.Name] })) : []}
+        Rows={viewRow ? viewRow.Columns.map(name => ({ Label: name, Value: viewRow.Row[name] })) : []}
         OnClose={() => setViewRow(null)}
       />
     </div>
@@ -170,7 +138,88 @@ export default function QueryPage() {
 
 interface QueryResultRowView {
   Index: number;
+  Columns: string[];
   Row: Record<string, unknown>;
+}
+
+interface StatementSectionProps {
+  Statement: StatementResult;
+  RolledBack: boolean;
+  OnRowClick: (view: QueryResultRowView) => void;
+}
+
+function StatementSection({ Statement, RolledBack, OnRowClick }: StatementSectionProps) {
+  return (
+    <section style={{ marginTop: '16px' }}>
+      <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '8px' }}>
+        <strong>{Statement.Index}. {Statement.StatementType}</strong>
+        {!Statement.Success
+          ? <span className="badge badge-warning">Failed</span>
+          : RolledBack
+            ? <span className="badge badge-warning" title="This statement ran, then was undone because a later one failed">Rolled back</span>
+            : <span className="badge badge-success">OK</span>}
+        {Statement.Data && <span className="muted-text">{Statement.RowsReturned} row(s)</span>}
+        {Statement.RowsAffected != null && <span className="muted-text">{Statement.RowsAffected} row(s) affected</span>}
+        <span className="muted-text">{Statement.TotalMs.toFixed(1)} ms</span>
+      </div>
+      {Statement.Data && <ResultTable Data={Statement.Data} OnRowClick={OnRowClick} />}
+    </section>
+  );
+}
+
+interface ResultTableProps {
+  Data: SerializableDataTable | null;
+  OnRowClick: (view: QueryResultRowView) => void;
+}
+
+function ResultTable({ Data, OnRowClick }: ResultTableProps) {
+  const columns = Data?.Columns || [];
+  const rows = Data?.Rows || [];
+
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ borderCollapse: 'collapse', border: '1px solid var(--border-color)' }}>
+        <thead>
+          <tr>
+            {columns.map(col => (
+              <th key={col.Name} title={col.Name + ' (' + col.Type + ')'} style={{ border: '1px solid var(--border-color)' }}>{col.Name}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr
+              key={i}
+              title="Click to view result row"
+              style={{ cursor: 'pointer' }}
+              onClick={event => {
+                if (isInteractiveRowClick(event)) return;
+                OnRowClick({ Index: i + 1, Columns: columns.map(column => column.Name), Row: row });
+              }}
+            >
+              {columns.map(col => {
+                const raw = row[col.Name];
+                const isNull = raw === null || raw === undefined;
+                const text = isNull ? null : String(raw);
+                return (
+                  <td key={col.Name} title={isNull ? 'NULL' : text!} style={{
+                    fontFamily: 'var(--font-mono)', fontSize: '13px',
+                    border: '1px solid var(--border-color)',
+                    maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+                  }}>
+                    {isNull ? <span className="muted-text">NULL</span> : text}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+          {rows.length === 0 && (
+            <tr><td colSpan={columns.length || 1} className="muted-text" style={{ textAlign: 'center' }}>No rows returned.</td></tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function toCsv(columns: string[], rows: Record<string, unknown>[]) {

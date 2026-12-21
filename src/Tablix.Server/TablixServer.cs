@@ -784,7 +784,7 @@ namespace Tablix.Server
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
             rest.Post<QueryRequest>("/v1/database/{id}/query", _DatabaseHandler.ExecuteQueryAsync,
-                api => api.WithTag("Database").WithSummary("Execute a SQL query")
+                api => api.WithTag("Database").WithSummary("Execute a SQL query, or several statements in one transaction when the database allows it")
                     .WithParameter(OpenApiParameterMetadata.Path("id", "Database entry ID"))
                     .WithRequestBody(OpenApiRequestBodyMetadata.Json<QueryRequest>("SQL query to execute", true))
                     .WithResponse(200, OpenApiResponseMetadata.Json<QueryResult>("Query result"))

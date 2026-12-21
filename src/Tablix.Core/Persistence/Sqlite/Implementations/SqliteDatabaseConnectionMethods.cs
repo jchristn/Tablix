@@ -39,7 +39,7 @@ namespace Tablix.Core.Persistence.Sqlite.Implementations
             await _Driver.ExecuteWriteAsync(async connection =>
             {
                 using SqliteCommand command = connection.CreateCommand();
-                command.CommandText = "INSERT INTO database_connections (id, name, type, hostname, port, username, password, database_name, schema_name, filename, context, created_utc, updated_utc, last_connection_test_utc, last_connection_test_success, last_connection_test_message) VALUES ($id, $name, $type, $hostname, $port, $username, $password, $database_name, $schema_name, $filename, $context, $created_utc, $updated_utc, NULL, NULL, NULL)";
+                command.CommandText = "INSERT INTO database_connections (id, name, type, hostname, port, username, password, database_name, schema_name, filename, context, created_utc, updated_utc, last_connection_test_utc, last_connection_test_success, last_connection_test_message, allow_multi_statement) VALUES ($id, $name, $type, $hostname, $port, $username, $password, $database_name, $schema_name, $filename, $context, $created_utc, $updated_utc, NULL, NULL, NULL, $allow_multi_statement)";
                 AddDatabaseParameters(command, database, now, now);
                 await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 await SaveAllowedQueriesAsync(connection, database, token).ConfigureAwait(false);
@@ -142,7 +142,7 @@ namespace Tablix.Core.Persistence.Sqlite.Implementations
                 }
 
                 using SqliteCommand command = connection.CreateCommand();
-                command.CommandText = "UPDATE database_connections SET name = $name, type = $type, hostname = $hostname, port = $port, username = $username, password = $password, database_name = $database_name, schema_name = $schema_name, filename = $filename, context = $context, updated_utc = $updated_utc WHERE lower(id) = lower($id)";
+                command.CommandText = "UPDATE database_connections SET name = $name, type = $type, hostname = $hostname, port = $port, username = $username, password = $password, database_name = $database_name, schema_name = $schema_name, filename = $filename, context = $context, allow_multi_statement = $allow_multi_statement, updated_utc = $updated_utc WHERE lower(id) = lower($id)";
                 AddDatabaseParameters(command, database, now, now);
                 int count = await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 if (count == 0) throw new KeyNotFoundException("Database with ID '" + database.Id + "' not found.");
@@ -218,6 +218,7 @@ namespace Tablix.Core.Persistence.Sqlite.Implementations
             command.Parameters.AddWithValue("$schema_name", (object)database.Schema ?? DBNull.Value);
             command.Parameters.AddWithValue("$filename", (object)database.Filename ?? DBNull.Value);
             command.Parameters.AddWithValue("$context", DBNull.Value);
+            command.Parameters.AddWithValue("$allow_multi_statement", database.AllowMultiStatement ? 1 : 0);
             command.Parameters.AddWithValue("$created_utc", SqliteDatabaseDriver.ToStorageDate(createdUtc));
             command.Parameters.AddWithValue("$updated_utc", SqliteDatabaseDriver.ToStorageDate(updatedUtc));
         }
@@ -236,6 +237,7 @@ namespace Tablix.Core.Persistence.Sqlite.Implementations
                 DatabaseName = reader["database_name"] == DBNull.Value ? null : Convert.ToString(reader["database_name"]),
                 Schema = reader["schema_name"] == DBNull.Value ? null : Convert.ToString(reader["schema_name"]),
                 Filename = reader["filename"] == DBNull.Value ? null : Convert.ToString(reader["filename"]),
+                AllowMultiStatement = Convert.ToInt32(reader["allow_multi_statement"]) != 0,
                 Context = ReadPersistedContext(reader)
             };
         }

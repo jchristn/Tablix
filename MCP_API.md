@@ -128,6 +128,7 @@ Returned by `tablix_discover_databases`.
 | `Schema` | string or null | Configured schema |
 | `Filename` | string or null | SQLite file path |
 | `AllowedQueries` | string[] | Allowed SQL statement types |
+| `AllowMultiStatement` | boolean | Applies to the REST API and dashboard only; `tablix_execute_query` always runs one statement |
 | `Context` | string or null | Saved database context |
 | `IsCrawled` | boolean | Whether cached schema crawl succeeded |
 | `CrawlError` | string or null | Last crawl error, if any |
@@ -244,6 +245,7 @@ Returned by `tablix_execute_query`.
 | `Success` | boolean | Whether execution succeeded |
 | `DatabaseId` | string or null | Database entry ID |
 | `RowsReturned` | integer | Number of rows returned |
+| `RowsAffected` | integer or null | Rows affected as reported by the database driver, or null for statements such as `SELECT` |
 | `TotalMs` | number | Execution time in milliseconds |
 | `Data` | object or null | Serializable data table with `Columns` and `Rows` |
 | `Error` | string or null | Error message when execution fails |
@@ -714,10 +716,10 @@ Validation and execution failures are returned as `QueryResult` with `Success: f
 #### Query Validation Rules
 
 - `query` must not be empty.
-- A single trailing SQL terminator is removed before validation and execution.
-- Multi-statement queries with embedded or repeated semicolons are rejected.
-- Leading SQL comments are stripped before statement-type detection.
-- The first statement keyword must appear in the database's `AllowedQueries`.
+- Trailing semicolons are ignored. More than one statement is always rejected, even when the database sets `AllowMultiStatement`.
+- Every statement is tokenized with the database engine's own quoting and comment rules, so a semicolon inside a string, comment, or quoted name is not a separator.
+- The statement type must be listed in `AllowedQueries`, and so must every write found inside it: a CTE that deletes needs `DELETE`, `SELECT ... INTO` needs `CREATE`, `SELECT ... FOR UPDATE` needs `UPDATE`, a side-effecting function such as `nextval` needs `CALL`, a dangerous one such as `pg_terminate_backend` or `xp_cmdshell` needs `EXEC`, and a second T-SQL statement without a separator needs its own type.
+- Text that cannot be tokenized or recognized is rejected, as are MySQL executable comments (`/*! ... */`).
 - This validation is a heuristic safeguard, not a database security boundary.
 
 #### Guidance

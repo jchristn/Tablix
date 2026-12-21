@@ -1,6 +1,7 @@
 namespace Tablix.Core.DatabaseDrivers
 {
     using System;
+    using System.Collections.Generic;
     using System.Diagnostics;
     using System.Threading;
     using System.Threading.Tasks;
@@ -87,39 +88,15 @@ namespace Tablix.Core.DatabaseDrivers
         }
 
         /// <inheritdoc />
-        public async Task<QueryResult> ExecuteQueryAsync(DatabaseEntry entry, string query, CancellationToken token = default)
+        public Task<QueryResult> ExecuteQueryAsync(DatabaseEntry entry, string query, CancellationToken token = default)
         {
-            long start = Stopwatch.GetTimestamp();
-            Activity activity = StartClientSpan(TelemetryNames.DbOperationQuery, entry);
-            TablixTracing.SetTag(activity, TelemetryNames.AttrStatement, QueryValidatorStatement(query));
-            TablixMetrics.AddDbClientActive(_DbSystem, 1);
-            string outcome = TelemetryNames.OutcomeSuccess;
-            try
-            {
-                QueryResult result = await _Inner.ExecuteQueryAsync(entry, query, token).ConfigureAwait(false);
-                if (result != null && result.Success)
-                {
-                    TablixTracing.SetTag(activity, TelemetryNames.AttrRowCount, result.RowsReturned);
-                    TablixTracing.SetSuccess(activity);
-                }
-                else
-                {
-                    outcome = TelemetryNames.OutcomeFailure;
-                    TablixTracing.SetOutcome(activity, outcome, "query_failed", "The database reported a query failure.");
-                }
+            return InstrumentQueryAsync(entry, QueryValidatorStatement(query), () => _Inner.ExecuteQueryAsync(entry, query, token));
+        }
 
-                return result;
-            }
-            catch (Exception ex)
-            {
-                outcome = TablixMetrics.OutcomeOf(ex);
-                TablixTracing.RecordException(activity, ex);
-                throw;
-            }
-            finally
-            {
-                Complete(activity, TelemetryNames.DbOperationQuery, outcome, start);
-            }
+        /// <inheritdoc />
+        public Task<QueryResult> ExecuteBatchAsync(DatabaseEntry entry, IReadOnlyList<string> statements, CancellationToken token = default)
+        {
+            return InstrumentQueryAsync(entry, TelemetryNames.StatementBatch, () => _Inner.ExecuteBatchAsync(entry, statements, token));
         }
 
         /// <inheritdoc />
@@ -149,6 +126,41 @@ namespace Tablix.Core.DatabaseDrivers
         #endregion
 
         #region Private-Methods
+
+        private async Task<QueryResult> InstrumentQueryAsync(DatabaseEntry entry, string statement, Func<Task<QueryResult>> executeAsync)
+        {
+            long start = Stopwatch.GetTimestamp();
+            Activity activity = StartClientSpan(TelemetryNames.DbOperationQuery, entry);
+            TablixTracing.SetTag(activity, TelemetryNames.AttrStatement, statement);
+            TablixMetrics.AddDbClientActive(_DbSystem, 1);
+            string outcome = TelemetryNames.OutcomeSuccess;
+            try
+            {
+                QueryResult result = await executeAsync().ConfigureAwait(false);
+                if (result != null && result.Success)
+                {
+                    TablixTracing.SetTag(activity, TelemetryNames.AttrRowCount, result.RowsReturned);
+                    TablixTracing.SetSuccess(activity);
+                }
+                else
+                {
+                    outcome = TelemetryNames.OutcomeFailure;
+                    TablixTracing.SetOutcome(activity, outcome, "query_failed", "The database reported a query failure.");
+                }
+
+                return result;
+            }
+            catch (Exception ex)
+            {
+                outcome = TablixMetrics.OutcomeOf(ex);
+                TablixTracing.RecordException(activity, ex);
+                throw;
+            }
+            finally
+            {
+                Complete(activity, TelemetryNames.DbOperationQuery, outcome, start);
+            }
+        }
 
         private Activity StartClientSpan(string operation, DatabaseEntry entry)
         {

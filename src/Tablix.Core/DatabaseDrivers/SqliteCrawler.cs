@@ -112,6 +112,7 @@ namespace Tablix.Core.DatabaseDrivers
                     using (SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false))
                     {
                         DataTable dataTable = await LoadResultTableAsync(reader, token).ConfigureAwait(false);
+                        await reader.CloseAsync().ConfigureAwait(false);
 
                         stopwatch.Stop();
 
@@ -122,11 +123,25 @@ namespace Tablix.Core.DatabaseDrivers
                             Success = true,
                             DatabaseId = entry.Id,
                             RowsReturned = dataTable.Rows.Count,
+                            RowsAffected = BatchExecutor.ToRowsAffected(reader.RecordsAffected),
                             TotalMs = stopwatch.Elapsed.TotalMilliseconds,
                             Data = serializableTable
                         };
                     }
                 }
+            }
+        }
+
+        /// <inheritdoc />
+        public async Task<QueryResult> ExecuteBatchAsync(DatabaseEntry entry, IReadOnlyList<string> statements, CancellationToken token = default)
+        {
+            if (entry == null) throw new ArgumentNullException(nameof(entry));
+            if (statements == null || statements.Count == 0) throw new ArgumentNullException(nameof(statements));
+
+            using (SqliteConnection connection = new SqliteConnection(BuildConnectionString(entry)))
+            {
+                await connection.OpenAsync(token).ConfigureAwait(false);
+                return await BatchExecutor.ExecuteAsync(connection, DatabaseTypeEnum.Sqlite, entry.Id, statements, token).ConfigureAwait(false);
             }
         }
 

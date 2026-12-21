@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Added multi-statement queries for the REST query endpoint and dashboard Query page, off by default and enabled per database with `AllowMultiStatement`. Every statement is validated before any runs, and the batch runs in one transaction that is rolled back on the first failure. An outer `START TRANSACTION`/`BEGIN` and `COMMIT` pair is accepted. MCP and chat always run one statement at a time.
+- Added `RowsAffected`, `Statements`, and `RolledBack` to `QueryResult`. The Query page shows rows affected and the outcome of each statement.
+- Added the `batch` value to the `statement` telemetry label.
+- Added a dialect-aware SQL tokenizer and statement classifier, ported from Hugo, with its classifier test table.
+
+### Security
+
+- `AllowedQueries` is now checked against every operation a statement performs, not only its first keyword. An entry that allowed only `SELECT` previously accepted a CTE that deletes, a second T-SQL statement without a semicolon, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, and functions such as `nextval` and `pg_terminate_backend`.
+
+### Changed
+
+- Semicolons inside strings, comments, and quoted names no longer cause a query to be rejected, and repeated trailing semicolons are ignored.
+- Queries that worked before can now need more permissions: `CREATE` for `SELECT ... INTO`, `UPDATE` for locking reads, `CALL` for side-effecting functions, `EXEC` for dangerous ones, and `DELETE` for a `MERGE` that deletes.
+- MySQL executable comments (`/*! ... */`), NUL characters, and unterminated strings or comments are rejected.
+- `QueryValidator.Validate` now takes the database type, and `IDatabaseCrawler` gains `ExecuteBatchAsync`.
+- The state store gains schema migration 4, applied automatically at startup.
+
 ## v0.3.1 - ALPHA (2026-10-03)
 
 ### Added

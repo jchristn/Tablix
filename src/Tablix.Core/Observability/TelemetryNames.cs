@@ -507,6 +507,9 @@ namespace Tablix.Core.Observability
         /// <summary>Error component: server lifecycle.</summary>
         public const string ComponentLifecycle = "lifecycle";
 
+        /// <summary>Statement label for a multi-statement query, which counts once.</summary>
+        public const string StatementBatch = "batch";
+
         /// <summary>Statement type used when a query cannot be classified.</summary>
         public const string StatementOther = "other";
 

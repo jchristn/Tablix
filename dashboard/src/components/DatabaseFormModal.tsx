@@ -21,6 +21,7 @@ const emptyEntry: DatabaseEntry = {
   Schema: 'public',
   Filename: '',
   AllowedQueries: ['SELECT'],
+  AllowMultiStatement: false,
   Context: '',
 };
 
@@ -84,6 +85,7 @@ export default function DatabaseFormModal({ Open, DatabaseId, OnClose, OnSaved }
         Schema: data.Schema || '',
         Filename: data.Filename || '',
         AllowedQueries: data.AllowedQueries || ['SELECT'],
+        AllowMultiStatement: data.AllowMultiStatement || false,
         Context: data.Context || '',
       };
       setEntry(dbEntry);
@@ -95,7 +97,7 @@ export default function DatabaseFormModal({ Open, DatabaseId, OnClose, OnSaved }
     }
   }
 
-  function handleChange(field: keyof DatabaseEntry, value: string | number) {
+  function handleChange(field: keyof DatabaseEntry, value: string | number | boolean) {
     const updated = { ...entry, [field]: value };
 
     // Auto-populate sensible defaults when picking a type on a new database.
@@ -322,6 +324,19 @@ export default function DatabaseFormModal({ Open, DatabaseId, OnClose, OnSaved }
                       <span>{query}</span>
                     </label>
                   ))}
+                </div>
+              </div>
+              <div className="form-group">
+                <label title="Whether one query may contain several statements">Multi-Statement Queries</label>
+                <div className="query-check-list">
+                  <label className="query-check" title="Every statement must still be an allowed query type. Chat and MCP always run one statement at a time.">
+                    <input
+                      type="checkbox"
+                      checked={!!entry.AllowMultiStatement}
+                      onChange={e => handleChange('AllowMultiStatement', e.target.checked)}
+                    />
+                    <span>Allow on the Query page and REST API, as one transaction</span>
+                  </label>
                 </div>
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>

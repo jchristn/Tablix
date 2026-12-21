@@ -649,6 +649,28 @@ namespace Test.Shared
                 await SendAsync(http, HttpMethod.Post, restUrl + "/v1/database/telemetry_db/query", "{\"Query\":\"SELECT COUNT(*) FROM users\"}", null, 200, token).ConfigureAwait(false);
                 await SendAsync(http, HttpMethod.Post, restUrl + "/v1/database/telemetry_db/query", "{\"Query\":\"DELETE FROM users\"}", null, 403, token).ConfigureAwait(false);
 
+                // Multi-statement queries: off by default, then one transaction once enabled.
+                string queryUrl = restUrl + "/v1/database/telemetry_db/query";
+                string script = "{\"Query\":\"START TRANSACTION; UPDATE users SET Name = Name; SELECT COUNT(*) AS total FROM users; COMMIT;\"}";
+                string refused = await SendAsync(http, HttpMethod.Post, queryUrl, script, null, 403, token).ConfigureAwait(false);
+                Contains(refused, "AllowMultiStatement", "The refusal should name the setting that enables batches.");
+                await SendAsync(http, HttpMethod.Put, restUrl + "/v1/database/telemetry_db",
+                    "{\"Name\":\"Telemetry\",\"Type\":\"Sqlite\",\"Filename\":" + JsonSerializer.Serialize(sampleDb) + ",\"AllowedQueries\":[\"SELECT\",\"UPDATE\"],\"AllowMultiStatement\":true}", null, 200, token).ConfigureAwait(false);
+                Contains(await SendAsync(http, HttpMethod.Get, restUrl + "/v1/database/telemetry_db", null, null, 200, token).ConfigureAwait(false), "\"AllowMultiStatement\":true", "Database detail should return the setting.");
+                using (JsonDocument document = JsonDocument.Parse(await SendAsync(http, HttpMethod.Post, queryUrl, script, null, 200, token).ConfigureAwait(false)))
+                {
+                    True(document.RootElement.GetProperty("Success").GetBoolean(), "Batch should succeed.");
+                    Equal(2, document.RootElement.GetProperty("Statements").GetArrayLength(), "Batch should report each statement.");
+                }
+
+                string failed = await SendAsync(http, HttpMethod.Post, queryUrl, "{\"Query\":\"UPDATE users SET Name = 'x'; SELECT missing FROM users\"}", null, 500, token).ConfigureAwait(false);
+                Contains(failed, "Statement 2 of 2", "A failed batch should identify the statement.");
+                Contains(failed, "\"RolledBack\":true", "A failed batch should report the rollback.");
+                await SendAsync(http, HttpMethod.Post, queryUrl, "{\"Query\":\"SELECT 1; DELETE FROM users\"}", null, 403, token).ConfigureAwait(false);
+                Equal(1.0, capture.Sum(TelemetryNames.MetricQueryExecutions, "source=rest", "statement=batch", "outcome=success"), "REST batch success missing.");
+                Equal(1.0, capture.Sum(TelemetryNames.MetricQueryExecutions, "source=rest", "statement=batch", "outcome=failure"), "REST batch failure missing.");
+                Equal(2.0, capture.Sum(TelemetryNames.MetricQueryExecutions, "source=rest", "statement=batch", "outcome=rejected"), "REST batch rejections missing.");
+
                 // Chat: success then provider failure, each from a caller trace.
                 string chatBody = "{\"DatabaseId\":\"telemetry_db\",\"ProviderId\":\"" + providerId + "\",\"Messages\":[{\"Role\":\"user\",\"Content\":\"Say hello.\"}]}";
                 await SendAsync(http, HttpMethod.Post, restUrl + "/v1/chat", chatBody, _SampleTraceParent, 200, token).ConfigureAwait(false);

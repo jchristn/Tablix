@@ -71,7 +71,7 @@ A built-in dashboard provides the same workflow for humans: configure databases 
 - **Turn natural language into grounded answers.** Agents can use schema discovery, durable context, and NL2SQL generation to answer questions from actual query results, not fabricated rows or unexecuted SQL snippets.
 - **Give agents a controlled database interface.** Connect Tablix via MCP to Claude Code, Cursor, Codex, Gemini, or other tool-capable clients. Agents can discover databases, inspect tables, understand relationships, execute permitted queries, and update durable context when new reusable insights are found.
 - **Make database meaning explicit.** Store database-level and table-level context that explains business purpose, important columns, join paths, filters, caveats, and inferred relationships. Tablix also scores context quality and generates agent packs so context gaps are visible.
-- **Guard query execution.** Each database entry specifies which SQL statement types are allowed (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, etc.). Tablix validates statement type, rejects multi-statement SQL, restricts calls to the selected database, and executes through its own query service.
+- **Guard query execution.** Each database entry specifies which SQL statement types are allowed (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, etc.). Tablix checks every operation a statement performs, rejects multi-statement SQL unless a database opts in for the REST API and dashboard, restricts calls to the selected database, and executes through its own query service.
 - **Use the same gateway from UI or API.** The dashboard supports setup, schema browsing, query execution, model/provider management, context generation, and database chat. REST exposes the same core workflows for automation.
 
 ## How It Works
@@ -421,7 +421,7 @@ When the user asks for actual data or a requested database change using phrases 
 | `databaseId` | string | Yes | Database entry ID |
 | `query` | string | Yes | SQL query to execute |
 
-Returns `Success`, `RowsReturned`, `TotalMs`, and a `Data` object containing `Columns` and `Rows`.
+Returns `Success`, `RowsReturned`, `RowsAffected`, `TotalMs`, and a `Data` object containing `Columns` and `Rows`.
 
 #### `tablix_get_database_context`
 
@@ -693,6 +693,7 @@ Database entries are not stored in `tablix.json`; these examples are request bod
 | `Schema` | Schema name (default `public`) |
 | `Filename` | File path (SQLite) |
 | `AllowedQueries` | Permitted SQL statement types |
+| `AllowMultiStatement` | Let the REST query endpoint and dashboard Query page run several statements as one transaction (default `false`) |
 | `Context` | Optional database-level context persisted as a database-scope `context_records` row |
 
 ### Logging Settings
@@ -777,10 +778,10 @@ All endpoints except health checks require `Authorization: Bearer <api-key>`. Se
 
 ### Query Validation
 
-- Only statement types listed in `AllowedQueries` are permitted
-- A single trailing SQL terminator is removed before validation and execution
-- Multi-statement queries with embedded or repeated semicolons are rejected
-- Leading SQL comments are stripped before validation
+- Every statement is tokenized with the database engine's own quoting and comment rules, so a semicolon inside a string, comment, or quoted name is not a separator
+- The statement type must be listed in `AllowedQueries`, and so must every write found inside it: a CTE that deletes needs `DELETE`, `SELECT ... INTO` needs `CREATE`, `SELECT ... FOR UPDATE` needs `UPDATE`, a side-effecting function such as `nextval` needs `CALL`, a dangerous one such as `pg_terminate_backend` or `xp_cmdshell` needs `EXEC`, and a second T-SQL statement without a separator needs its own type
+- Text that cannot be tokenized or recognized is rejected, as are MySQL executable comments (`/*! ... */`)
+- Trailing semicolons are ignored. More than one statement is rejected unless the database sets `AllowMultiStatement`, and always rejected from MCP and chat
 - **This is a heuristic safeguard, not a security boundary**; always use database-level permissions for production safety
 - Database passwords and provider API keys in `tablix.db` are stored in cleartext for v0.3.0; protect the file with OS-level permissions
 

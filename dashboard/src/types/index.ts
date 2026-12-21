@@ -12,6 +12,7 @@ export interface DatabaseEntry {
   Schema: string | null;
   Filename: string | null;
   AllowedQueries: string[];
+  AllowMultiStatement?: boolean;
   Context: string | null;
 }
 
@@ -64,6 +65,7 @@ export interface DatabaseDetail {
   HasPassword?: boolean;
   Filename?: string | null;
   AllowedQueries?: string[];
+  AllowMultiStatement?: boolean;
 }
 
 export interface CrawlProgressEvent {
@@ -193,6 +195,7 @@ export interface DatabaseSummary {
   Schema: string | null;
   Filename: string | null;
   AllowedQueries: string[];
+  AllowMultiStatement?: boolean;
   Context: string | null;
   IsCrawled: boolean;
   CrawlError: string | null;
@@ -572,6 +575,20 @@ export interface QueryResult {
   Success: boolean;
   DatabaseId: string;
   RowsReturned: number;
+  RowsAffected: number | null;
+  TotalMs: number;
+  Data: SerializableDataTable | null;
+  Error: string | null;
+  Statements: StatementResult[] | null;
+  RolledBack: boolean | null;
+}
+
+export interface StatementResult {
+  Index: number;
+  StatementType: string;
+  Success: boolean;
+  RowsReturned: number;
+  RowsAffected: number | null;
   TotalMs: number;
   Data: SerializableDataTable | null;
   Error: string | null;
