@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch } from '../api/client';
 import ButtonBusyContent from '../components/ButtonBusyContent';
+import ConfirmDialog from '../components/ConfirmDialog';
 import RecordViewModal, { isInteractiveRowClick, type RecordViewRow } from '../components/RecordViewModal';
 import RefreshButton from '../components/RefreshButton';
 import SortHeader from '../components/SortHeader';
@@ -26,6 +27,7 @@ export default function TablesPage() {
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [buildOpen, setBuildOpen] = useState(false);
+  const [overwriteTables, setOverwriteTables] = useState<TableDetail[] | null>(null);
   const [error, setError] = useState('');
   const [viewTable, setViewTable] = useState<TableDetail | null>(null);
 
@@ -101,9 +103,15 @@ export default function TablesPage() {
     }
   }
 
+  function requestBuild(selected: TableDetail[]) {
+    if (selected.some(table => table.Context?.trim())) setOverwriteTables(selected);
+    else buildContexts(selected);
+  }
+
   function buildContexts(selected: TableDetail[]) {
     if (!canBuild || !detail) return;
 
+    setOverwriteTables(null);
     dismissTableContextBatch(detail.DatabaseId);
     startTableContextBatch({
       DatabaseId: detail.DatabaseId,
@@ -169,7 +177,7 @@ export default function TablesPage() {
           <h2 title="Browse crawled tables and generate durable table context">Tables</h2>
           <p className="muted-text">Select a database, inspect its crawled tables, and build table context.</p>
         </div>
-        <button className="btn-primary" onClick={() => busy ? setBuildOpen(true) : buildContexts(tables)} disabled={!busy && !canBuild}>
+        <button className="btn-primary" onClick={() => busy ? setBuildOpen(true) : requestBuild(tables)} disabled={!busy && !canBuild}>
           {busy ? 'Building...' : 'Build Contexts'}
         </button>
       </div>
@@ -255,7 +263,7 @@ export default function TablesPage() {
                       <td className="actions-column">
                         <button
                           className="btn-secondary compact-button table-build-action"
-                          onClick={() => buildContexts([table])}
+                          onClick={() => requestBuild([table])}
                           disabled={!canBuild || !table.TableId || busy}
                           title={rowBuilding ? 'Building table context' : 'Build table context'}
                         >
@@ -282,7 +290,7 @@ export default function TablesPage() {
           <button
             type="button"
             className="btn-primary table-build-action"
-            onClick={() => buildContexts([viewTable])}
+            onClick={() => requestBuild([viewTable])}
             disabled={!canBuild || busy}
             title={isBuilding(viewTable) ? 'Building table context' : 'Build table context'}
           >
@@ -292,6 +300,15 @@ export default function TablesPage() {
       >
         {viewTable && <TableDetailSections Table={viewTable} />}
       </RecordViewModal>
+
+      <ConfirmDialog
+        Open={overwriteTables != null}
+        Title="Overwrite existing context?"
+        Message="Existing context, including anything you wrote, will be overwritten."
+        ConfirmLabel="Build Contexts"
+        OnConfirm={() => { if (overwriteTables) buildContexts(overwriteTables); }}
+        OnCancel={() => setOverwriteTables(null)}
+      />
 
       {buildOpen && batch && <TableContextBuildModal Batch={batch} OnClose={() => setBuildOpen(false)} />}
     </div>

@@ -48,6 +48,7 @@ export default function DatabaseDetailPage() {
   const [contextMessage, setContextMessage] = useState('');
   const [providers, setProviders] = useState<ModelProviderSummary[]>([]);
   const [defaultProviderId, setDefaultProviderId] = useState('');
+  const [overwriteTable, setOverwriteTable] = useState<TableDetail | null>(null);
   const [buildContextOpen, setBuildContextOpen] = useState(false);
   const [connectionTest, setConnectionTest] = useState<DatabaseConnectivityTestResponse | null>(null);
   const [testingConnection, setTestingConnection] = useState(false);
@@ -348,10 +349,17 @@ export default function DatabaseDetailPage() {
     }
   }
 
+  function requestTableBuild(table: TableDetail) {
+    // The editor may hold text that was not saved yet. The build replaces that as well.
+    if (table.Context?.trim() || (table.TableId && tableContextDrafts[table.TableId]?.trim())) setOverwriteTable(table);
+    else void handleBuildTableContext(table);
+  }
+
   async function handleBuildTableContext(table: TableDetail) {
     const tableId = table.TableId;
     if (!tableId || !detail) return;
 
+    setOverwriteTable(null);
     setBuildingTableContext(tableId);
     setError('');
 
@@ -461,6 +469,15 @@ export default function DatabaseDetailPage() {
         OnCancel={() => !deleteBusy && setDeleteOpen(false)}
       />
 
+      <ConfirmDialog
+        Open={overwriteTable != null}
+        Title="Overwrite existing context?"
+        Message="Existing context, including anything you wrote, will be overwritten."
+        ConfirmLabel="Build Context"
+        OnConfirm={() => { if (overwriteTable) void handleBuildTableContext(overwriteTable); }}
+        OnCancel={() => setOverwriteTable(null)}
+      />
+
       {buildContextOpen && (
         <BuildContextModal
           DatabaseId={detail.DatabaseId}
@@ -468,6 +485,7 @@ export default function DatabaseDetailPage() {
           DefaultPrompt={defaultContextPrompt(detail)}
           DefaultProviderId={defaultProviderId}
           Providers={providers}
+          HasContext={Boolean(detail.Context?.trim())}
           OnClose={() => setBuildContextOpen(false)}
         />
       )}
@@ -606,7 +624,7 @@ export default function DatabaseDetailPage() {
                     <ClipboardButton text={table.Context || ''} title="Copy table context" label="Copy table context" />
                     <button
                       className="btn-secondary compact-button table-build-action"
-                      onClick={() => handleBuildTableContext(table)}
+                      onClick={() => requestTableBuild(table)}
                       disabled={!table.TableId || providers.length === 0 || buildingTableContext === table.TableId}
                       title={buildingTableContext === table.TableId ? 'Building table context' : 'Build table context'}
                     >

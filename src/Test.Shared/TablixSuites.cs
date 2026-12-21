@@ -3482,6 +3482,9 @@ namespace Test.Shared
                         string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
                         string modal = File.ReadAllText(Path.Combine(source, "components", "BuildContextModal.tsx"));
                         Contains(modal, "<ContextBuildProgress", "The dialog should show progress.");
+                        foreach (string page in new[] { "pages/TablesPage.tsx", "pages/DatabaseDetailPage.tsx", "components/OverwriteWarning.tsx" })
+                            Contains(File.ReadAllText(Path.Combine(source, page)), "including anything you wrote, will be overwritten", page + " should warn before replacing context.");
+                        Contains(modal, "<OverwriteWarning", "The dialog should warn before replacing context.");
                         Contains(File.ReadAllText(Path.Combine(source, "components", "TableContextBuildModal.tsx")), "Percent={counts.Percent}", "Table builds should show how many tables are finished.");
                         Contains(modal, "You can close this dialog or leave the page.", "The dialog should say that closing it is safe.");
                         Contains(modal, "Run in Background", "The dialog should offer to close while building.");

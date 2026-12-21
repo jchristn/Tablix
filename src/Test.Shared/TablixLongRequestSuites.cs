@@ -47,7 +47,8 @@ namespace Test.Shared
                     TablixSuites.Case("LongRequests", "SlowJsonStaysAlive", "Slow JSON requests send keep-alives and then the original status and body", token => WithServerAsync(SlowJsonStaysAliveAsync, token)),
                     TablixSuites.Case("LongRequests", "SlowChatStreamStaysAlive", "Chat streams send keep-alives while the provider is silent", token => WithServerAsync(SlowChatStreamStaysAliveAsync, token)),
                     TablixSuites.Case("LongRequests", "ContextBuildOutlivesClient", "A database context build is saved after the client disconnects", token => WithServerAsync(ContextBuildOutlivesClientAsync, token)),
-                    TablixSuites.Case("LongRequests", "ContextBuildStreamsProgress", "A streamed context build reports each stage and never saves a partial answer", token => WithServerAsync(ContextBuildStreamsProgressAsync, token))
+                    TablixSuites.Case("LongRequests", "ContextBuildStreamsProgress", "A streamed context build reports each stage and never saves a partial answer", token => WithServerAsync(ContextBuildStreamsProgressAsync, token)),
+                    TablixSuites.Case("LongRequests", "StartupCrawlIsSaved", "The startup crawl updates the saved schema, and a failed one keeps it", StartupCrawlIsSavedAsync)
                 });
         }
 
@@ -237,6 +238,69 @@ namespace Test.Shared
             DoesNotContain(failed.Body, _ApiKey, "Errors must not contain the API key.");
         }
 
+        private static async Task StartupCrawlIsSavedAsync(CancellationToken token)
+        {
+            string directory = CreateWorkspace(out string settingsFile, out string sampleDb, out int port);
+            try
+            {
+                await RunAsync(async http =>
+                {
+                    await AddDatabaseAsync(http, sampleDb, token).ConfigureAwait(false);
+                    Equal(200, (await SendAsync(http, "/v1/database/long_db/crawl", null, false, token).ConfigureAwait(false)).StatusCode, "Crawl failed.");
+                }).ConfigureAwait(false);
+
+                using (Microsoft.Data.Sqlite.SqliteConnection connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + sampleDb))
+                {
+                    await connection.OpenAsync(token).ConfigureAwait(false);
+                    using Microsoft.Data.Sqlite.SqliteCommand command = connection.CreateCommand();
+                    command.CommandText = "ALTER TABLE users ADD COLUMN added_later TEXT";
+                    await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                await RunAsync(async http =>
+                {
+                    string body = String.Empty;
+                    for (int attempt = 0; attempt < 100 && !body.Contains("added_later", StringComparison.Ordinal); attempt++)
+                    {
+                        await Task.Delay(50, token).ConfigureAwait(false);
+                        body = await http.GetStringAsync("/v1/database/long_db", token).ConfigureAwait(false);
+                    }
+
+                    Contains(body, "added_later", "The saved schema should follow the startup crawl.");
+                }).ConfigureAwait(false);
+
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                File.WriteAllText(sampleDb, new string('x', 4096));
+                await RunAsync(async http =>
+                {
+                    await Task.Delay(1000, token).ConfigureAwait(false);
+                    string body = await http.GetStringAsync("/v1/database/long_db", token).ConfigureAwait(false);
+                    Contains(body, "added_later", "A failed startup crawl should keep the saved schema.");
+                    Contains(body, "\"IsCrawled\":true", "A failed startup crawl should not mark the database as not crawled.");
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                DeleteWorkspace(directory);
+            }
+
+            async Task RunAsync(Func<HttpClient, Task> test)
+            {
+                using HttpClient http = CreateClient(port);
+                TablixServer server = new TablixServer(settingsFile);
+                try
+                {
+                    await server.StartAsync(token).ConfigureAwait(false);
+                    await WaitForServerAsync(http, token).ConfigureAwait(false);
+                    await test(http).ConfigureAwait(false);
+                }
+                finally
+                {
+                    await server.StopAsync().ConfigureAwait(false);
+                }
+            }
+        }
+
         #endregion
 
         #region Helpers
@@ -260,10 +324,30 @@ namespace Test.Shared
 
         private static async Task WithServerAsync(Func<HttpClient, FakeModelProvider, CancellationToken, Task> test, CancellationToken token)
         {
+            string directory = CreateWorkspace(out string settingsFile, out string sampleDb, out int port);
+            using FakeModelProvider fake = new FakeModelProvider();
+            using HttpClient http = CreateClient(port);
+            TablixServer server = new TablixServer(settingsFile);
+            try
+            {
+                await server.StartAsync(token).ConfigureAwait(false);
+                await WaitForServerAsync(http, token).ConfigureAwait(false);
+                await AddDatabaseAsync(http, sampleDb, token).ConfigureAwait(false);
+                await test(http, fake, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                await server.StopAsync().ConfigureAwait(false);
+                DeleteWorkspace(directory);
+            }
+        }
+
+        private static string CreateWorkspace(out string settingsFile, out string sampleDb, out int port)
+        {
             string directory = Path.Combine(Path.GetTempPath(), "tablix_long_requests_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
-            string settingsFile = Path.Combine(directory, "tablix.json");
-            string sampleDb = Path.Combine(directory, "sample.db");
+            settingsFile = Path.Combine(directory, "tablix.json");
+            sampleDb = Path.Combine(directory, "sample.db");
             File.Copy(Path.Combine(TablixSuites.FindRepositoryRoot(), "docker", "database.db"), sampleDb, true);
 
             TablixSettings settings = new TablixSettings();
@@ -277,25 +361,27 @@ namespace Test.Shared
             settings.Telemetry.OtlpEnable = false;
             settings.Telemetry.PrometheusEnable = false;
             File.WriteAllText(settingsFile, Serializer.SerializeJson(settings, true));
+            port = settings.Rest.Port;
+            return directory;
+        }
 
-            using FakeModelProvider fake = new FakeModelProvider();
-            using HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(30), BaseAddress = new Uri("http://127.0.0.1:" + settings.Rest.Port) };
+        private static void DeleteWorkspace(string directory)
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { Directory.Delete(directory, true); } catch (Exception) { }
+        }
+
+        private static HttpClient CreateClient(int port)
+        {
+            HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(30), BaseAddress = new Uri("http://127.0.0.1:" + port) };
             http.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer tablixadmin");
-            TablixServer server = new TablixServer(settingsFile);
-            try
-            {
-                await server.StartAsync(token).ConfigureAwait(false);
-                await WaitForServerAsync(http, token).ConfigureAwait(false);
-                Reply database = await SendAsync(http, "/v1/database", "{\"Id\":\"long_db\",\"Name\":\"Long\",\"Type\":\"Sqlite\",\"Filename\":" + JsonSerializer.Serialize(sampleDb) + ",\"AllowedQueries\":[\"SELECT\"]}", false, token).ConfigureAwait(false);
-                Equal(201, database.StatusCode, "Adding the database failed: " + database.Body);
-                await test(http, fake, token).ConfigureAwait(false);
-            }
-            finally
-            {
-                await server.StopAsync().ConfigureAwait(false);
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-                try { Directory.Delete(directory, true); } catch (Exception) { }
-            }
+            return http;
+        }
+
+        private static async Task AddDatabaseAsync(HttpClient http, string filename, CancellationToken token)
+        {
+            Reply database = await SendAsync(http, "/v1/database", "{\"Id\":\"long_db\",\"Name\":\"Long\",\"Type\":\"Sqlite\",\"Filename\":" + JsonSerializer.Serialize(filename) + ",\"AllowedQueries\":[\"SELECT\"]}", false, token).ConfigureAwait(false);
+            Equal(201, database.StatusCode, "Adding the database failed: " + database.Body);
         }
 
         private static async Task WaitForServerAsync(HttpClient http, CancellationToken token)

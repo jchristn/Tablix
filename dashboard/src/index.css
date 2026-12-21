@@ -3240,6 +3240,17 @@ li.failed > .build-step-icon {
   color: var(--success);
 }
 
+.context-build-note.warning {
+  margin: 0;
+  border-color: color-mix(in srgb, var(--warning) 50%, var(--border-color));
+  background-color: color-mix(in srgb, var(--warning) 12%, var(--bg-primary));
+  color: var(--warning-text);
+}
+
+.context-build-note.warning svg {
+  color: inherit;
+}
+
 .build-notices {
   position: fixed;
   inset-inline-end: 20px;

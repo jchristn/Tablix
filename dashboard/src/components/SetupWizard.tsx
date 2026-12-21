@@ -5,6 +5,7 @@ import { formatElapsed } from '../utils/format';
 import { createTableContextDrafts, mergeTableContextDrafts } from '../utils/tableContextDrafts';
 import { useTableSort } from '../utils/tableSort';
 import ContextBuildProgress from './ContextBuildProgress';
+import OverwriteWarning from './OverwriteWarning';
 import { dismissContextBuild, startContextBuild, useContextBuild, watchContextBuild } from '../utils/contextBuilds';
 import RefreshButton from './RefreshButton';
 import SortHeader from './SortHeader';
@@ -545,6 +546,7 @@ export default function SetupWizard() {
             <h4>Database Context</h4>
             <p className="muted-text">Generate durable context from the latest crawl with the selected provider.</p>
             <p className="muted-text">This operation may take some time, please be patient.</p>
+            {detail?.Context?.trim() && contextBuild?.Status !== 'running' && <OverwriteWarning />}
             {contextBuild?.Status === 'running' && <ContextBuildProgress Build={contextBuild} />}
           </section>
         )}
@@ -556,6 +558,7 @@ export default function SetupWizard() {
               <label>Generation Instructions</label>
               <textarea rows={4} value={tableContextPrompt} onChange={event => setTableContextPrompt(event.target.value)} />
             </div>
+            {!busy && Object.values(tableContexts).some(context => context?.trim()) && <OverwriteWarning />}
             <div className="setup-table-context-tools">
               <span className="muted-text">Tables: {contextTables.length}</span>
               <RefreshButton OnRefresh={refreshTables} Busy={refreshingTables} Disabled={busy} />

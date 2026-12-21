@@ -4,6 +4,7 @@ import { formatElapsed } from '../utils/format';
 import type { ModelProviderSummary } from '../types';
 import ContextBuildProgress from './ContextBuildProgress';
 import Icon from './Icon';
+import OverwriteWarning from './OverwriteWarning';
 
 interface BuildContextModalProps {
   DatabaseId: string;
@@ -11,11 +12,13 @@ interface BuildContextModalProps {
   DefaultPrompt: string;
   DefaultProviderId: string;
   Providers: ModelProviderSummary[];
+  /** Whether the database already has saved context, which a build replaces. */
+  HasContext: boolean;
   OnClose: () => void;
 }
 
 /** Starts a database context build and shows it. The build keeps running when the dialog is closed. */
-export default function BuildContextModal({ DatabaseId, DatabaseName, DefaultPrompt, DefaultProviderId, Providers, OnClose }: BuildContextModalProps) {
+export default function BuildContextModal({ DatabaseId, DatabaseName, DefaultPrompt, DefaultProviderId, Providers, HasContext, OnClose }: BuildContextModalProps) {
   const build = useContextBuild(DatabaseId);
   const [prompt, setPrompt] = useState(build?.Prompt || DefaultPrompt);
   const [providerId, setProviderId] = useState(build?.ProviderId || DefaultProviderId || Providers[0]?.Id || '');
@@ -106,6 +109,7 @@ export default function BuildContextModal({ DatabaseId, DatabaseName, DefaultPro
               <textarea value={prompt} onChange={event => setPrompt(event.target.value)} rows={10} />
             </div>
 
+            {HasContext && <OverwriteWarning />}
             {build?.Error && <p className="error-text" role="alert">{build.Error}</p>}
 
             <div className="modal-actions">

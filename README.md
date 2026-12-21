@@ -794,10 +794,11 @@ All endpoints except health checks require `Authorization: Bearer <api-key>`. Se
 
 ### Degraded State
 
-Initial crawls run in the background after REST and MCP listeners start. If a database crawl fails on startup (unreachable host, bad credentials, missing file):
+Initial crawls run in the background after REST and MCP listeners start, and update the saved schema when they succeed. If a database crawl fails on startup (unreachable host, bad credentials, missing file):
 
 - The server continues to start; crawl failures are non-fatal
-- The affected database reports `IsCrawled: false` with a `CrawlError` message
+- A database that was crawled before keeps its last saved schema
+- A database that was never crawled reports `IsCrawled: false` with a `CrawlError` message
 - Re-crawl at any time via `POST /v1/database/{id}/crawl` or the dashboard
 - Query execution may still work even when the crawl has not completed
 

@@ -13,6 +13,7 @@
 - Added `POST /v1/database/{id}/context/build/stream`, which reports each step of a context build and the text as the model writes it. A stream that ends early is reported as a failure and never replaces saved context.
 - Added progress and a **Run in Background** button to the Build Context dialog, with the time of each step, the size of the prompt, and the text as it is written. A notice follows the build on every page and says when it finishes.
 - Added a progress dialog for **Build Contexts** and **Build Context** on the Tables page, with the state and time of each table, an estimate of the time left, and a **Run in Background** button. Runs continue while you use other dashboard pages.
+- Added a warning before a build replaces existing context, in the Build Context dialog, on the Tables page, for single tables on the database page, and in the setup wizard.
 - Added a dialect-aware SQL tokenizer and statement classifier, ported from Hugo, with its classifier test table.
 
 ### Security
@@ -24,6 +25,7 @@
 
 ### Changed
 
+- The crawl at server startup now updates the saved schema. A failed startup crawl keeps the last good one.
 - `ColumnDetail.MaxLength` is now a 64-bit integer.
 - `POST /v1/database/{id}/context/build` now finishes and saves the context even if the client disconnects while the model is working.
 - Provider tests, connection tests, crawl progress, and table context builds now report in a dialog instead of a card or text elsewhere on the page.

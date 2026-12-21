@@ -303,6 +303,7 @@ export default function DatabaseListPage() {
           DefaultPrompt={defaultContextPrompt(contextTarget)}
           DefaultProviderId={defaultProviderId}
           Providers={providers}
+          HasContext={Boolean(contextTarget.Context?.trim())}
           OnClose={() => setContextTarget(null)}
         />
       )}

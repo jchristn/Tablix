@@ -394,6 +394,7 @@ namespace Tablix.Server
                 List<DatabaseEntry> databases = await _Persistence.DatabaseConnections.EnumerateAsync(1000, 0).ConfigureAwait(false);
                 _Logging.Info(_Header + "crawling " + databases.Count + " configured database(s)");
                 await _CrawlCache.CrawlAllAsync(databases, TelemetryNames.TriggerStartup).ConfigureAwait(false);
+                await SaveStartupCrawlsAsync(databases).ConfigureAwait(false);
                 TablixTracing.SetSuccess(batch);
             }
             catch (Exception ex)
@@ -401,6 +402,25 @@ namespace Tablix.Server
                 TablixTracing.RecordException(batch, ex);
                 TablixMetrics.RecordError(TelemetryNames.ComponentCrawl, ex);
                 throw;
+            }
+        }
+
+        private async Task SaveStartupCrawlsAsync(List<DatabaseEntry> databases)
+        {
+            foreach (DatabaseEntry entry in databases)
+            {
+                // A failed crawl is not saved, so a database that is briefly unreachable keeps its last good schema.
+                DatabaseDetail detail = _CrawlCache.Get(entry.Id);
+                if (detail == null || !detail.IsCrawled) continue;
+
+                try
+                {
+                    await _Persistence.DatabaseMetadata.SaveCrawlAsync(detail).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _Logging.Warn(_Header + "startup crawl of database '" + entry.Id + "' could not be saved: " + ex.Message);
+                }
             }
         }
 
