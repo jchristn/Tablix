@@ -3131,6 +3131,7 @@ namespace Test.Shared
                     {
                         string repositoryRoot = FindRepositoryRoot();
                         string navbar = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "components", "Navbar.tsx"));
+                        string sidebar = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "components", "Sidebar.tsx"));
                         string modelsPage = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "pages", "ModelsPage.tsx"));
                         string chatPage = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "pages", "ChatPage.tsx"));
                         string setupWizard = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "components", "SetupWizard.tsx"));
@@ -3138,7 +3139,8 @@ namespace Test.Shared
                         string i18n = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "i18n.ts"));
 
                         Contains(navbar, "dashboardLanguages.map", "Navbar language selector should expose every supported language option.");
-                        Contains(navbar, "translateTooltip('nav.databases', language)", "Navbar table of contents should use selected language tooltips.");
+                        Contains(sidebar, "TooltipKey: 'nav.databases'", "Sidebar navigation should declare a localized tooltip for each destination.");
+                        Contains(sidebar, "data-tooltip-key={item.TooltipKey}", "Sidebar navigation should use selected language tooltips.");
                         Contains(navbar, "className=\"language-select\"", "Dashboard should expose a selected-language control.");
                         Contains(modelsPage, "translateTooltip('models.systemPrompt')", "Model prompt override tooltip should be localized.");
                         Contains(chatPage, "translateTooltip('chat.streaming')", "Chat streaming control tooltip should be localized.");
@@ -3326,26 +3328,36 @@ namespace Test.Shared
                         Contains(stylesheet, "min-height: 58px;", "Setup wizard table context text areas should avoid oversized rows.");
                         return Task.CompletedTask;
                     }),
-                    Case("DashboardApiContract", "TopbarHeightIsFixed", "Dashboard topbar keeps a fixed vertical size", ct =>
+                    Case("DashboardApiContract", "TopbarHeightIsFixed", "Dashboard topbar and sidebar stay in place while content scrolls", ct =>
                     {
                         string repositoryRoot = FindRepositoryRoot();
+                        string layout = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "components", "Layout.tsx"));
                         string navbar = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "components", "Navbar.tsx"));
                         string stylesheet = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "index.css"));
+                        string shellRule = CssRule(stylesheet, ".app-shell");
+                        string workspaceRule = CssRule(stylesheet, ".app-workspace");
+                        string topbarRule = CssRule(stylesheet, ".topbar");
+                        string mainRule = CssRule(stylesheet, ".app-main");
 
-                        Contains(navbar, "className=\"topbar\"", "Navbar should use the fixed topbar class.");
-                        Contains(navbar, "position: 'fixed'", "Navbar should be fixed to the viewport instead of participating in page scroll.");
-                        Contains(navbar, "left: 0", "Navbar should be pinned to the left edge.");
-                        Contains(navbar, "right: 0", "Navbar should be pinned to the right edge.");
-                        Contains(navbar, "flex: '0 0 52px'", "Navbar should not shrink as an app-shell flex child.");
-                        Contains(navbar, "minHeight: '52px'", "Navbar should keep a fixed minimum height.");
-                        Contains(navbar, "maxHeight: '52px'", "Navbar should keep a fixed maximum height.");
-                        Contains(stylesheet, "padding-top: 52px;", "App shell should reserve fixed topbar space.");
-                        Contains(stylesheet, ".topbar", "Stylesheet should define the fixed topbar contract.");
-                        Contains(stylesheet, "position: fixed;", "Topbar stylesheet should keep the topbar independent from scroll containers.");
-                        Contains(stylesheet, "inset: 0 0 auto 0;", "Topbar stylesheet should pin the bar to the viewport top.");
-                        Contains(stylesheet, "flex: 0 0 52px;", "Topbar stylesheet should prevent flex shrink.");
-                        Contains(stylesheet, "min-height: 52px;", "Topbar stylesheet should pin minimum height.");
-                        Contains(stylesheet, "max-height: 52px;", "Topbar stylesheet should pin maximum height.");
+                        Contains(navbar, "className=\"topbar\"", "Navbar should use the topbar class.");
+                        Contains(layout, "<Sidebar", "Layout should render the sidebar outside the scrolling content.");
+                        Contains(shellRule, "height: 100dvh;", "App shell should fill the viewport.");
+                        Contains(shellRule, "overflow: hidden;", "App shell should not scroll, so the sidebar stays in place.");
+                        Contains(workspaceRule, "overflow: hidden;", "Workspace should not scroll, so the topbar stays in place.");
+                        Contains(topbarRule, "flex: 0 0 60px;", "Topbar should not grow or shrink as a flex child.");
+                        Contains(topbarRule, "height: 60px;", "Topbar should keep a fixed height.");
+                        Contains(mainRule, "overflow: auto;", "Only the main content should scroll.");
+                        return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "CheckboxLabelsKeepSpacing", "Checkbox labels inside form groups keep space between box and text", ct =>
+                    {
+                        string repositoryRoot = FindRepositoryRoot();
+                        string stylesheet = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "index.css"));
+                        string checkRule = CssRule(stylesheet, ".query-check,\n.checkbox-option");
+
+                        Contains(checkRule, "display: inline-flex;", "Checkbox labels should lay out the box and text in a row.");
+                        Contains(checkRule, "gap: 9px;", "Checkbox labels should separate the box from its text.");
+                        DoesNotContain(stylesheet, ".form-group label {", "Form captions should not restyle nested checkbox labels, which removes their spacing.");
                         return Task.CompletedTask;
                     })
                 });
@@ -3360,6 +3372,16 @@ namespace Test.Shared
         internal static TestCaseDescriptor Case(string suiteId, string caseId, string displayName, Func<CancellationToken, Task> executeAsync)
         {
             return new TestCaseDescriptor(suiteId, caseId, displayName, executeAsync);
+        }
+
+        private static string CssRule(string stylesheet, string selector)
+        {
+            string normalized = "\n" + stylesheet.Replace("\r\n", "\n");
+            string opening = "\n" + selector + " {";
+            int start = normalized.IndexOf(opening, StringComparison.Ordinal);
+            if (start < 0) throw new InvalidOperationException($"Stylesheet rule '{selector}' was not found.");
+            start += opening.Length;
+            return normalized.Substring(start, normalized.IndexOf('}', start) - start);
         }
 
         internal static string FindRepositoryRoot()

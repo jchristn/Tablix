@@ -292,7 +292,7 @@ export default function ModelsPage() {
                     <div className="muted-text">{model.Id}</div>
                   </td>
                   <td>{model.Type}</td>
-                  <td className="muted-text">{model.Endpoint || '-'}</td>
+                  <td className="muted-text cell-truncate" title={model.Endpoint || undefined}>{model.Endpoint || '-'}</td>
                   <td>{model.Model || '-'}</td>
                   <td>{model.UseNativeToolCalls ? 'Native' : model.SupportsNativeToolCalls ? 'Available' : 'Fallback'}</td>
                   <td className="model-health-cell">

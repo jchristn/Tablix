@@ -354,7 +354,7 @@ export default function DatabaseFormModal({ Open, DatabaseId, OnClose, OnSaved }
 
             {error && <p className="error-text" style={{ margin: '4px 0 0' }}>{error}</p>}
 
-            <div className="modal-actions" style={{ borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
+            <div className="modal-actions">
               <button type="button" className="btn-secondary" onClick={OnClose} disabled={saving}>Cancel</button>
               <button type="submit" className="btn-primary" disabled={saving}>
                 {saving ? 'Saving...' : (isEdit ? 'Save Changes' : 'Create')}

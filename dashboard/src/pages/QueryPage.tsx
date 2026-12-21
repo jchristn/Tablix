@@ -177,12 +177,12 @@ function ResultTable({ Data, OnRowClick }: ResultTableProps) {
   const rows = Data?.Rows || [];
 
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <table style={{ borderCollapse: 'collapse', border: '1px solid var(--border-color)' }}>
+    <div className="result-table">
+      <table>
         <thead>
           <tr>
             {columns.map(col => (
-              <th key={col.Name} title={col.Name + ' (' + col.Type + ')'} style={{ border: '1px solid var(--border-color)' }}>{col.Name}</th>
+              <th key={col.Name} title={col.Name + ' (' + col.Type + ')'}>{col.Name}</th>
             ))}
           </tr>
         </thead>
@@ -202,11 +202,7 @@ function ResultTable({ Data, OnRowClick }: ResultTableProps) {
                 const isNull = raw === null || raw === undefined;
                 const text = isNull ? null : String(raw);
                 return (
-                  <td key={col.Name} title={isNull ? 'NULL' : text!} style={{
-                    fontFamily: 'var(--font-mono)', fontSize: '13px',
-                    border: '1px solid var(--border-color)',
-                    maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
-                  }}>
+                  <td key={col.Name} title={isNull ? 'NULL' : text!}>
                     {isNull ? <span className="muted-text">NULL</span> : text}
                   </td>
                 );

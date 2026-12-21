@@ -449,7 +449,7 @@ export default function DatabaseDetailPage() {
           </button>
           <h2 title="Database entry details and schema geometry">{detail.DatabaseName || detail.DatabaseId}</h2>
         </div>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div className="page-actions">
           <button className="btn-primary" title="Re-discover tables, columns, foreign keys, and indexes" onClick={handleCrawl} disabled={crawling}>
             {crawling ? 'Crawling...' : 'Crawl'}
           </button>

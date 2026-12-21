@@ -15,11 +15,16 @@
 
 ### Changed
 
+- Redesigned the dashboard: a sidebar with grouped navigation and an active-page marker (a slide-out menu on narrow screens), a slim top bar, new light and dark palettes, and restyled tables, forms, badges, dialogs, chat, and sign-in. Save and Cancel stay visible while long dialogs scroll.
 - Semicolons inside strings, comments, and quoted names no longer cause a query to be rejected, and repeated trailing semicolons are ignored.
 - Queries that worked before can now need more permissions: `CREATE` for `SELECT ... INTO`, `UPDATE` for locking reads, `CALL` for side-effecting functions, `EXEC` for dangerous ones, and `DELETE` for a `MERGE` that deletes.
 - MySQL executable comments (`/*! ... */`), NUL characters, and unterminated strings or comments are rejected.
 - `QueryValidator.Validate` now takes the database type, and `IDatabaseCrawler` gains `ExecuteBatchAsync`.
 - The state store gains schema migration 4, applied automatically at startup.
+
+### Fixed
+
+- Checkboxes in the database form are no longer pressed against their labels.
 
 ## v0.3.1 - ALPHA (2026-10-03)
 
