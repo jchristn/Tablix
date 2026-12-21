@@ -200,7 +200,7 @@ The dashboard includes Databases, Query, Chat, Models, and Settings pages plus a
 
 The database detail view shows saved database context from database-scope `context_records` in `tablix.db`, supports inline context edits through `POST /v1/database/{id}/context`, displays table-level context editors, can generate one table context through `POST /v1/database/{id}/table-context/{tableId}/build`, and uses `POST /v1/database/{id}/crawl/stream` to show schema crawl progress in real time with per-table status. It also displays schema-to-domain intelligence from `GET /v1/database/{id}/intelligence`: context quality, inferred relationships, ambiguity signals, domain entities, starter questions, and a copyable agent pack. The setup wizard generates table context with one request per table, up to the selected provider's `MaxConcurrentRequests`, and fills each table's context editor as soon as that table completes.
 
-The Models page manages model providers, provider-specific system prompt overrides, native-tool settings, per-request timeouts, concurrency limits, and connectivity tests. The Databases page exposes row actions from an overflow menu, including Build Context and Delete. Build Context lets a user edit model instructions, generate context from the last successful crawl through a configured provider, and persist the result to SQLite. The Query page can copy result JSON or download result rows as CSV. The Chat page selects a database and provider, supports streaming and non-streaming responses, renders markdown, can execute permitted queries through PolyPrompt native tool calls or server-side fallback planning, displays inline tool calls, shows the execution path, exposes per-message telemetry, and renders verified-answer metadata. The Settings page edits form-based bootstrap/server settings, prompt-processing settings, and chat-tool settings, and annotates values that are saved immediately but require server restart to affect active listeners, logging, or persistence filename/type.
+The Models page manages model providers, provider-specific system prompt overrides, native-tool settings, per-request timeouts, concurrency limits, and connectivity tests. The Databases page exposes row actions from an overflow menu, including Build Context and Delete. Build Context lets a user edit model instructions, generate context from the last successful crawl through a configured provider, and persist the result to SQLite. The Query page can copy result JSON or download result rows as CSV. Every table can be refreshed and sorted by clicking a column header. The Chat page selects a database and provider, loads the selected Ollama model right away, supports streaming and non-streaming responses, renders markdown, can execute permitted queries through PolyPrompt native tool calls or server-side fallback planning, displays inline tool calls, shows the execution path, exposes per-message telemetry, and renders verified-answer metadata. The Settings page edits form-based bootstrap/server settings, prompt-processing settings, and chat-tool settings, and annotates values that are saved immediately but require server restart to affect active listeners, logging, or persistence filename/type.
 
 Dashboard localization covers static visible labels, control help/tooltips, placeholders, and accessibility labels for English, Spanish, French, Italian, Portuguese, Mandarin, Cantonese, a Kanji-labeled Japanese option, Japanese, and Farsi. Farsi switches the document direction to RTL. Dynamic database names, query results, generated chat content, markdown responses, context text, and server-returned errors are intentionally left as authored or returned.
 
@@ -493,7 +493,8 @@ For local source runs, the default relative `tablix.db` path is resolved next to
     "Hostname": "*",
     "Port": 9100,
     "Ssl": false,
-    "McpPort": 9102
+    "McpPort": 9102,
+    "KeepAliveIntervalMs": 15000
   },
   "Logging": {
     "Servers": [],
@@ -554,6 +555,10 @@ For local source runs, the default relative `tablix.db` path is resolved next to
 The `Telemetry` section is described in [TELEMETRY.md](TELEMETRY.md#enabling-and-configuring). The Docker configuration exports to `http://otel-collector:4317` and binds the scrape endpoint to `tablix-server`.
 
 Model providers are managed through the dashboard **Models** page or `/v1/model`. Database connections are managed through the dashboard **Databases** page or `/v1/database`.
+
+### Running Behind a Load Balancer
+
+Load balancers and proxies close connections that carry no data for a while, and a model can be silent for longer than that while it loads or reads a large schema. Tablix sends a keep-alive whenever a chat, crawl, context build, or provider test has been silent for `Rest.KeepAliveIntervalMs` (default 15000, from 100 to 300000). Keep this below the idle timeout in front of Tablix, which is 60 seconds by default on an AWS Application Load Balancer. REST clients that call the JSON endpoints opt in with an `Accept` header; see [REST_API.md](REST_API.md#keep-alive-for-slow-requests).
 
 ### Chat Settings
 
@@ -749,6 +754,7 @@ All endpoints except health checks require `Authorization: Bearer <api-key>`. Se
 | `DELETE` | `/v1/model/{id}` | Yes | Delete a model provider |
 | `POST` | `/v1/model/test` | Yes | Test unsaved model provider settings |
 | `POST` | `/v1/model/{id}/test` | Yes | Test a saved model provider |
+| `POST` | `/v1/model/{id}/load` | Yes | Load an Ollama model into memory |
 | `GET` | `/v1/database` | Yes | List databases (paginated) |
 | `GET` | `/v1/database/{id}` | Yes | Get database details and schema geometry |
 | `GET` | `/v1/database/{id}/tables` | Yes | List database tables (paginated) |

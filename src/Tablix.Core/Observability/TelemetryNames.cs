@@ -456,6 +456,9 @@ namespace Tablix.Core.Observability
         /// <summary>Model operation: operator-initiated connectivity test.</summary>
         public const string ModelOperationConnectivityTest = "connectivity_test";
 
+        /// <summary>Model operation: load a model into the provider's memory.</summary>
+        public const string ModelOperationModelLoad = "model_load";
+
         /// <summary>Token type: input (prompt) tokens.</summary>
         public const string TokenInput = "input";
 

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import iconImg from '../assets/icon.png';
-import { GitHubIcon } from '../components/Icon';
+import Icon, { GitHubIcon } from '../components/Icon';
 import { getDisplayServerUrl, setServerUrlOverride } from '../api/client';
 
 export default function LoginPage() {
   const [apiKey, setApiKey] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
   const [error, setError] = useState('');
   const [serverUrl, setServerUrl] = useState('');
   const [initialServerUrl, setInitialServerUrl] = useState('');
@@ -55,14 +56,29 @@ export default function LoginPage() {
 
           <div className="form-group">
             <label htmlFor="login-api-key">API Key</label>
-            <input
-              id="login-api-key"
-              type="password"
-              title="Enter an API key from the ApiKeys list in tablix.json"
-              value={apiKey}
-              onChange={e => { setApiKey(e.target.value); setError(''); }}
-              autoFocus
-            />
+            <div className="input-with-affix">
+              <input
+                id="login-api-key"
+                type={showApiKey ? 'text' : 'password'}
+                title="Enter an API key from the ApiKeys list in tablix.json"
+                value={apiKey}
+                onChange={e => { setApiKey(e.target.value); setError(''); }}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus
+              />
+              <button
+                type="button"
+                className="input-affix-button"
+                data-tooltip-key={showApiKey ? 'login.hideKey' : 'login.showKey'}
+                aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                aria-pressed={showApiKey}
+                onClick={() => setShowApiKey(previous => !previous)}
+              >
+                <Icon Name={showApiKey ? 'eyeOff' : 'eye'} Size={17} />
+              </button>
+            </div>
           </div>
 
           {error && <p className="error-text login-error">{error}</p>}

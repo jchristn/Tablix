@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { apiFetch } from '../api/client';
+import { apiFetch, apiFetchLong } from '../api/client';
 import ButtonBusyContent from '../components/ButtonBusyContent';
 import ClipboardButton from '../components/ClipboardButton';
 import ConfirmDialog from '../components/ConfirmDialog';
 import DatabaseFormModal from '../components/DatabaseFormModal';
+import IntelligencePanel from '../components/IntelligencePanel';
 import RecordViewModal, { isInteractiveRowClick, type RecordViewRow } from '../components/RecordViewModal';
+import RefreshButton from '../components/RefreshButton';
+import SortableTable, { type SortableColumn } from '../components/SortableTable';
+import StatusModal from '../components/StatusModal';
+import { formatElapsed } from '../utils/format';
+import { createTableContextDrafts, mergeTableContextDrafts } from '../utils/tableContextDrafts';
 import type {
   BuildContextResponse,
   BuildTableContextResponse,
@@ -57,6 +63,9 @@ export default function DatabaseDetailPage() {
   const [intelligence, setIntelligence] = useState<DatabaseIntelligenceResponse | null>(null);
   const [intelligenceError, setIntelligenceError] = useState('');
 
+  const [refreshing, setRefreshing] = useState(false);
+  const [crawlOpen, setCrawlOpen] = useState(false);
+
   useEffect(() => { loadDetail(); }, [id]);
   useEffect(() => { loadChatOptions(); }, []);
 
@@ -66,14 +75,20 @@ export default function DatabaseDetailPage() {
       if (response.status === 401) { navigate('/login'); return; }
       if (response.status === 404) { setError('Database not found.'); return; }
       const data: DatabaseDetail = await response.json();
+      setTableContextDrafts(drafts => mergeTableContextDrafts(detail, drafts, data));
       setDetail(data);
-      setContextDraft(data.Context || '');
-      setTableContextDrafts(createTableContextDrafts(data));
+      if (!editingContext) setContextDraft(data.Context || '');
       loadIntelligence(data.DatabaseId);
       setError('');
     } catch {
       setError('Could not connect to server.');
     }
+  }
+
+  async function refreshDetail() {
+    setRefreshing(true);
+    await loadDetail();
+    setRefreshing(false);
   }
 
   async function loadIntelligence(databaseId: string) {
@@ -109,6 +124,8 @@ export default function DatabaseDetailPage() {
   async function handleCrawl() {
     setCrawling(true);
     setCrawlEvents([]);
+    setCrawlOpen(true);
+    let finished = false;
     try {
       const response = await apiFetch(`/v1/database/${id}/crawl/stream`, { method: 'POST' });
       if (response.status === 401) { navigate('/login'); return; }
@@ -135,21 +152,23 @@ export default function DatabaseDetailPage() {
           buffer += decoder.decode(result.value, { stream: !doneReading });
           const frames = buffer.split('\n\n');
           buffer = frames.pop() || '';
-          frames.forEach(frame => handleCrawlFrame(frame));
+          frames.forEach(frame => { finished = handleCrawlFrame(frame) || finished; });
         }
       }
 
-      if (buffer.trim()) {
-        handleCrawlFrame(buffer);
-      }
+      if (buffer.trim()) finished = handleCrawlFrame(buffer) || finished;
+      if (!finished) setError('The connection closed before the crawl finished.');
+    } catch {
+      setError('Could not connect to server.');
     } finally {
       setCrawling(false);
     }
   }
 
+  /** Returns whether this frame ends the crawl. */
   function handleCrawlFrame(frame: string) {
     const parsed = parseSseFrame(frame);
-    if (!parsed.data) return;
+    if (!parsed.data) return false;
 
     const event: CrawlProgressEvent = JSON.parse(parsed.data);
     setCrawlEvents(previous => [...previous, event]);
@@ -166,7 +185,7 @@ export default function DatabaseDetailPage() {
       loadIntelligence(event.DatabaseId);
     }
 
-    setError('');
+    return event.Terminal;
   }
 
   function parseSseFrame(frame: string): ParsedSseFrame {
@@ -281,7 +300,7 @@ export default function DatabaseDetailPage() {
     setBuildContextError('');
 
     try {
-      const response = await apiFetch(`/v1/database/${detail.DatabaseId}/context/build`, {
+      const response = await apiFetchLong(`/v1/database/${detail.DatabaseId}/context/build`, {
         method: 'POST',
         body: JSON.stringify({
           ProviderId: buildContextProviderId || null,
@@ -381,7 +400,7 @@ export default function DatabaseDetailPage() {
     setError('');
 
     try {
-      const response = await apiFetch(`/v1/database/${detail.DatabaseId}/table-context/${tableId}/build`, {
+      const response = await apiFetchLong(`/v1/database/${detail.DatabaseId}/table-context/${tableId}/build`, {
         method: 'POST',
         body: JSON.stringify({
           ProviderId: buildContextProviderId || defaultProviderId || providers[0]?.Id || null,
@@ -431,8 +450,7 @@ export default function DatabaseDetailPage() {
     setViewRecord({ Title: title, Rows: rows });
   }
 
-  if (error) return <p className="error-text">{error}</p>;
-  if (!detail) return <p className="muted-text">Loading...</p>;
+  if (!detail) return error ? <p className="error-text">{error}</p> : <p className="muted-text">Loading...</p>;
 
   return (
     <div>
@@ -533,16 +551,28 @@ export default function DatabaseDetailPage() {
         </div>
       )}
 
-      {crawlEvents.length > 0 && (
-        <CrawlStatusPanel events={crawlEvents} />
+      {crawlOpen && !error && (
+        <CrawlStatusModal events={crawlEvents} onClose={() => setCrawlOpen(false)} />
       )}
 
-      {connectionTest && (
-        <div className="card" style={{ marginBottom: '16px' }}>
-          <strong>{connectionTest.Success ? 'Connection test succeeded' : 'Connection test failed'}</strong>
-          <p className={connectionTest.Success ? 'muted-text' : 'error-text'}>{connectionTest.Message || connectionTest.Error}</p>
-        </div>
-      )}
+      <StatusModal
+        Open={testingConnection || connectionTest != null}
+        Tone={testingConnection ? 'busy' : connectionTest?.Success ? 'success' : 'error'}
+        Title={testingConnection ? 'Testing Connection' : connectionTest?.Success ? 'Connection test succeeded' : 'Connection test failed'}
+        Subtitle={detail.Name || detail.DatabaseId}
+        Message={testingConnection ? 'Connecting to the database with the saved settings.' : connectionTest?.Message || connectionTest?.Error}
+        Facts={connectionTest ? [{ Label: 'Elapsed', Value: formatElapsed(connectionTest.TotalMs) }] : []}
+        OnClose={() => { if (!testingConnection) setConnectionTest(null); }}
+      />
+
+      <StatusModal
+        Open={error !== ''}
+        Tone="error"
+        Title="Request failed"
+        Subtitle={detail.Name || detail.DatabaseId}
+        Message={error}
+        OnClose={() => { setError(''); setCrawlOpen(false); }}
+      />
 
       <div className="card" style={{ marginBottom: '16px' }}>
         <table className="detail-facts-table">
@@ -595,7 +625,7 @@ export default function DatabaseDetailPage() {
       </div>
 
       {intelligence && (
-        <IntelligencePanel intelligence={intelligence} />
+        <IntelligencePanel Intelligence={intelligence} />
       )}
       {intelligenceError && <p className="error-text" style={{ marginBottom: '16px' }}>{intelligenceError}</p>}
 
@@ -644,7 +674,10 @@ export default function DatabaseDetailPage() {
           <h3 title="Tables discovered by the schema crawler" style={{ fontSize: '16px', marginBottom: '12px' }}>Tables ({detail.Tables.length})</h3>
           {detail.Tables.map(table => (
             <div key={table.TableId || table.TableName} className="card" style={{ marginBottom: '12px' }}>
-              <h4 title="Fully qualified table name" style={{ fontSize: '14px', marginBottom: '8px' }}>{table.SchemaName}.{table.TableName}</h4>
+              <div className="table-card-header">
+                <h4 title="Fully qualified table name">{table.SchemaName}.{table.TableName}</h4>
+                <RefreshButton OnRefresh={refreshDetail} Busy={refreshing} />
+              </div>
               <div className="table-context-editor">
                 <div className="table-context-header">
                   <span className="muted-text">Table Context</span>
@@ -675,41 +708,21 @@ export default function DatabaseDetailPage() {
                   disabled={!table.TableId}
                 />
               </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th title="Column name">Column</th>
-                    <th title="Column data type">Type</th>
-                    <th title="Primary key">PK</th>
-                    <th title="Whether the column accepts null values">Nullable</th>
-                    <th title="Default value expression">Default</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {table.Columns.map(col => (
-                    <tr
-                      key={col.ColumnName}
-                      title={col.ColumnName + ' (' + col.DataType + ')'}
-                      style={{ cursor: 'pointer' }}
-                      onClick={event => openDetailRecord(`${table.SchemaName}.${table.TableName}.${col.ColumnName}`, [
-                        { Label: 'Table', Value: `${table.SchemaName}.${table.TableName}` },
-                        { Label: 'Column', Value: col.ColumnName },
-                        { Label: 'Type', Value: col.DataType },
-                        { Label: 'Primary Key', Value: col.IsPrimaryKey },
-                        { Label: 'Nullable', Value: col.IsNullable },
-                        { Label: 'Default', Value: col.DefaultValue },
-                        { Label: 'Max Length', Value: col.MaxLength },
-                      ], event)}
-                    >
-                      <td>{col.ColumnName}</td>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '13px' }}>{col.DataType}</td>
-                      <td>{col.IsPrimaryKey ? 'Yes' : ''}</td>
-                      <td>{col.IsNullable ? 'Yes' : ''}</td>
-                      <td className="muted-text">{col.DefaultValue || ''}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <SortableTable
+                Columns={columnColumns}
+                Rows={table.Columns}
+                RowKey={col => col.ColumnName || ''}
+                RowTitle={col => col.ColumnName + ' (' + col.DataType + ')'}
+                OnRowClick={(col, event) => openDetailRecord(`${table.SchemaName}.${table.TableName}.${col.ColumnName}`, [
+                  { Label: 'Table', Value: `${table.SchemaName}.${table.TableName}` },
+                  { Label: 'Column', Value: col.ColumnName },
+                  { Label: 'Type', Value: col.DataType },
+                  { Label: 'Primary Key', Value: col.IsPrimaryKey },
+                  { Label: 'Nullable', Value: col.IsNullable },
+                  { Label: 'Default', Value: col.DefaultValue },
+                  { Label: 'Max Length', Value: col.MaxLength },
+                ], event)}
+              />
 
               {table.ForeignKeys.length > 0 && (
                 <div style={{ marginTop: '8px' }}>
@@ -746,102 +759,15 @@ interface DetailViewRecord {
   Rows: RecordViewRow[];
 }
 
-function IntelligencePanel({ intelligence }: { intelligence: DatabaseIntelligenceResponse }) {
-  const quality = intelligence.ContextQuality;
-  const domain = intelligence.Domain;
-  const relationships = intelligence.Relationships || [];
-  const inferred = relationships.filter(relationship => relationship.Source !== 'declared_fk');
-  const declared = relationships.filter(relationship => relationship.Source === 'declared_fk');
+const columnColumns: SortableColumn<TableDetail['Columns'][number]>[] = [
+  { Key: 'Column', Label: 'Column', Title: 'Column name', Value: col => col.ColumnName },
+  { Key: 'Type', Label: 'Type', Title: 'Column data type', Value: col => col.DataType, Render: col => <code className="mono-text">{col.DataType}</code> },
+  { Key: 'PK', Label: 'PK', Title: 'Primary key', Value: col => (col.IsPrimaryKey ? 'Yes' : '') },
+  { Key: 'Nullable', Label: 'Nullable', Title: 'Whether the column accepts null values', Value: col => (col.IsNullable ? 'Yes' : '') },
+  { Key: 'Default', Label: 'Default', Title: 'Default value expression', Value: col => col.DefaultValue, Render: col => <span className="muted-text">{col.DefaultValue || ''}</span> },
+];
 
-  return (
-    <div className="card intelligence-panel" style={{ marginBottom: '16px' }}>
-      <div className="intelligence-header">
-        <div>
-          <h3 title="Schema-derived domain intelligence for agents">Database Intelligence</h3>
-          {domain?.Summary && <p className="muted-text">{domain.Summary}</p>}
-        </div>
-        {quality && (
-          <div className={`quality-score ${quality.Label === 'Strong' ? 'strong' : quality.Label === 'Good' ? 'good' : 'needs-work'}`}>
-            <strong>{quality.Score}</strong>
-            <span>{quality.Label || 'Quality'}</span>
-          </div>
-        )}
-      </div>
-
-      <div className="intelligence-grid">
-        <section>
-          <h4>Context Quality</h4>
-          {quality ? (
-            <>
-              <p className="muted-text">{quality.TablesWithContext} of {quality.TotalTables} table(s) have context. {quality.DeclaredRelationships} declared and {quality.InferredRelationships} inferred relationship(s).</p>
-              <ul>
-                {quality.Signals.slice(0, 4).map(signal => (
-                  <li key={`${signal.Key}-${signal.Message}`}>{signal.Message} {signal.Recommendation}</li>
-                ))}
-                {quality.Signals.length === 0 && <li>No quality warnings.</li>}
-              </ul>
-            </>
-          ) : <p className="muted-text">No quality score available.</p>}
-        </section>
-
-        <section>
-          <h4>Main Entities</h4>
-          <ul>
-            {(domain?.Entities || []).slice(0, 8).map(entity => (
-              <li key={entity.TableId || `${entity.SchemaName}.${entity.TableName}`}>
-                <strong>{entity.SchemaName}.{entity.TableName}</strong> <span className="muted-text">{entity.Role}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section>
-          <h4>Relationship Intelligence</h4>
-          <p className="muted-text">{declared.length} declared, {inferred.length} inferred.</p>
-          <ul>
-            {relationships.slice(0, 8).map(relationship => (
-              <li key={`${relationship.FromSchema}.${relationship.FromTable}.${relationship.FromColumn}-${relationship.ToTable}.${relationship.ToColumn}-${relationship.Source}`}>
-                {relationship.FromSchema}.{relationship.FromTable}.{relationship.FromColumn}{' -> '}{relationship.ToSchema || '-'}.{relationship.ToTable}.{relationship.ToColumn}
-                <span className="muted-text"> {relationship.Source} {relationship.Confidence.toFixed(2)}</span>
-              </li>
-            ))}
-            {relationships.length === 0 && <li>No relationships found.</li>}
-          </ul>
-        </section>
-
-        <section>
-          <h4>Ambiguity Handling</h4>
-          <ul>
-            {(intelligence.Ambiguities || []).slice(0, 5).map(signal => (
-              <li key={`${signal.Term}-${signal.Question}`}>
-                {signal.Question}
-                {signal.Candidates.length > 0 && <span className="muted-text"> {signal.Candidates.slice(0, 4).join('; ')}</span>}
-              </li>
-            ))}
-            {intelligence.Ambiguities.length === 0 && <li>No high-signal ambiguities detected.</li>}
-          </ul>
-        </section>
-      </div>
-
-      {intelligence.AgentPack && (
-        <div className="agent-pack-panel">
-          <div className="table-list-header">
-            <h4>Agent Pack</h4>
-            <ClipboardButton text={intelligence.AgentPack.Markdown || ''} title="Copy agent pack" label="Copy agent pack" />
-          </div>
-          <div className="agent-pack-questions">
-            {intelligence.AgentPack.SuggestedQuestions.slice(0, 6).map(question => (
-              <span key={question}>{question}</span>
-            ))}
-          </div>
-          <pre>{intelligence.AgentPack.Markdown}</pre>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CrawlStatusPanel({ events }: { events: CrawlProgressEvent[] }) {
+function CrawlStatusModal({ events, onClose }: { events: CrawlProgressEvent[]; onClose: () => void }) {
   const logRef = useRef<HTMLDivElement | null>(null);
   const latest = events[events.length - 1];
   const percent = Math.max(0, Math.min(100, latest?.Percent ?? 0));
@@ -855,10 +781,11 @@ function CrawlStatusPanel({ events }: { events: CrawlProgressEvent[] }) {
   }, [events.length]);
 
   return (
-    <div className="card" style={{ marginBottom: '16px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '10px' }}>
+    <div className="modal-backdrop status-backdrop" role="presentation" onClick={onClose}>
+      <div className="modal-panel crawl-status-modal" role="dialog" aria-modal="true" aria-labelledby="crawl-status-title" onClick={event => event.stopPropagation()}>
+      <div className="modal-header">
         <div>
-          <h3 title="Current schema crawl status" style={{ fontSize: '15px', marginBottom: '2px' }}>Crawl Status</h3>
+          <h3 id="crawl-status-title" title="Current schema crawl status">Crawl Status</h3>
           <p className={failed ? 'error-text' : 'muted-text'} title={latest?.Stage || 'crawl status'} style={{ margin: 0 }}>
             {latest?.Message || 'Preparing crawl.'}
           </p>
@@ -873,7 +800,7 @@ function CrawlStatusPanel({ events }: { events: CrawlProgressEvent[] }) {
       </div>
 
       <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginBottom: latest?.Error ? '10px' : '12px' }}>
-        <span className="muted-text" title="Elapsed crawl time">Elapsed: {formatDuration(latest?.TotalMs || 0)}</span>
+        <span className="muted-text" title="Elapsed crawl time">Elapsed: {formatElapsed(latest?.TotalMs || 0)}</span>
         {latest?.TableName && <span className="muted-text" title="Table currently examined">Current table: {latest.TableName}</span>}
         {latest?.TableIndex != null && latest?.TableCount != null && <span className="muted-text" title="Table progress">Table {latest.TableIndex} of {latest.TableCount}</span>}
         {latest?.TableCount != null && <span className="muted-text" title="Tables discovered">Tables: {latest.TableCount}</span>}
@@ -895,14 +822,14 @@ function CrawlStatusPanel({ events }: { events: CrawlProgressEvent[] }) {
           </div>
         ))}
       </div>
+
+      <div className="modal-actions" style={{ marginTop: '16px' }}>
+        {!failed && !completed && <span className="muted-text crawl-status-note">The crawl continues if you close this dialog.</span>}
+        <button type="button" className="btn-secondary" onClick={onClose} autoFocus>Close</button>
+      </div>
+      </div>
     </div>
   );
-}
-
-function formatDuration(totalMs: number) {
-  if (!Number.isFinite(totalMs) || totalMs <= 0) return '0 ms';
-  if (totalMs < 1000) return `${Math.round(totalMs)} ms`;
-  return `${(totalMs / 1000).toFixed(2)} s`;
 }
 
 function defaultContextPrompt(detail: DatabaseDetail) {
@@ -922,16 +849,6 @@ Do not include credentials, secrets, raw result rows, or unrelated commentary.`;
 function defaultTableContextPrompt(detail: DatabaseDetail, table: TableDetail) {
   const databaseName = detail.Name || detail.DatabaseName || detail.Filename || detail.DatabaseId;
   return `Generate durable context for ${table.SchemaName}.${table.TableName} in ${databaseName}. Include the table purpose, key columns, primary key, relationships and join paths, common filters, caveats, and how this table is typically used. Clearly label inferred relationships and do not include secrets or raw data.`;
-}
-
-function createTableContextDrafts(detail: DatabaseDetail) {
-  const drafts: Record<string, string> = {};
-  detail.Tables.forEach(table => {
-    if (table.TableId) {
-      drafts[table.TableId] = table.Context || '';
-    }
-  });
-  return drafts;
 }
 
 function selectAvailableProviderId(options: ChatOptionsResponse) {

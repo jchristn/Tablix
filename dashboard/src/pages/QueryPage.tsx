@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch } from '../api/client';
+import ConfirmDialog from '../components/ConfirmDialog';
+import RefreshButton from '../components/RefreshButton';
 import ResultActions from '../components/ResultActions';
 import RecordViewModal, { isInteractiveRowClick } from '../components/RecordViewModal';
+import SortHeader from '../components/SortHeader';
+import { useTableSort } from '../utils/tableSort';
 import type { DatabaseEntry, EnumerationResult, QueryResult, SerializableDataTable, StatementResult } from '../types';
 
 export default function QueryPage() {
@@ -14,6 +18,8 @@ export default function QueryPage() {
   const [viewRow, setViewRow] = useState<QueryResultRowView | null>(null);
   const [error, setError] = useState('');
   const [executing, setExecuting] = useState(false);
+  const [lastRun, setLastRun] = useState<QueryRun | null>(null);
+  const [confirmRerun, setConfirmRerun] = useState(false);
 
   useEffect(() => { loadDatabases(); }, []);
 
@@ -35,14 +41,30 @@ export default function QueryPage() {
     e.preventDefault();
     if (!selectedDb || !query.trim()) return;
 
+    setResult(null);
+    await runQuery({ DatabaseId: selectedDb, Query: query });
+  }
+
+  // Refresh repeats the statement that produced these rows, not whatever is in the editor now.
+  function refreshResult() {
+    if (!lastRun) return;
+    if (isReadOnly(lastRun.Query, statements)) {
+      void runQuery(lastRun);
+    } else {
+      setConfirmRerun(true);
+    }
+  }
+
+  async function runQuery(run: QueryRun) {
+    const id = run.DatabaseId;
     setExecuting(true);
     setError('');
-    setResult(null);
+    setLastRun(run);
 
     try {
-      const response = await apiFetch(`/v1/database/${selectedDb}/query`, {
+      const response = await apiFetch(`/v1/database/${id}/query`, {
         method: 'POST',
-        body: JSON.stringify({ Query: query }),
+        body: JSON.stringify({ Query: run.Query }),
       });
 
       if (response.status === 401) { navigate('/login'); return; }
@@ -54,6 +76,7 @@ export default function QueryPage() {
         setError(data.Error || 'Query failed.');
         setResult(data);
       } else {
+        setResult(null);
         const parts = [data.Error, data.Description].filter(Boolean);
         setError(parts.length > 0 ? parts.join(': ') : (data.Message || 'Query failed.'));
       }
@@ -116,7 +139,10 @@ export default function QueryPage() {
               {result.RowsAffected != null && <span className="muted-text" title="Number of rows affected, as reported by the database">{result.RowsAffected} row(s) affected</span>}
               <span className="muted-text" title="Query execution time in milliseconds">{result.TotalMs.toFixed(1)} ms</span>
             </div>
-            <ResultActions jsonText={resultJson} csvText={resultCsv} filenameBase={`${selectedDb}-query-results`} />
+            <div className="table-list-controls">
+              <RefreshButton OnRefresh={refreshResult} Busy={executing} TooltipKey="query.refresh" />
+              <ResultActions jsonText={resultJson} csvText={resultCsv} filenameBase={`${lastRun?.DatabaseId || selectedDb}-query-results`} />
+            </div>
           </div>
 
           {statements
@@ -128,12 +154,31 @@ export default function QueryPage() {
       <RecordViewModal
         Open={viewRow != null}
         Title={`Result Row ${viewRow?.Index || ''}`.trim()}
-        Subtitle={selectedDb}
+        Subtitle={lastRun?.DatabaseId || selectedDb}
         Rows={viewRow ? viewRow.Columns.map(name => ({ Label: name, Value: viewRow.Row[name] })) : []}
         OnClose={() => setViewRow(null)}
       />
+
+      <ConfirmDialog
+        Open={confirmRerun}
+        Title="Run Again"
+        Message="This is not a plain read, so refreshing runs it again and may change data a second time."
+        ConfirmLabel="Run Again"
+        OnConfirm={() => { setConfirmRerun(false); if (lastRun) void runQuery(lastRun); }}
+        OnCancel={() => setConfirmRerun(false)}
+      />
     </div>
   );
+}
+
+interface QueryRun {
+  DatabaseId: string;
+  Query: string;
+}
+
+function isReadOnly(query: string, statements: StatementResult[] | null) {
+  if (statements) return statements.every(statement => statement.StatementType.toUpperCase() === 'SELECT');
+  return /^\s*(select|show|describe|desc)\b/i.test(query);
 }
 
 interface QueryResultRowView {
@@ -174,7 +219,8 @@ interface ResultTableProps {
 
 function ResultTable({ Data, OnRowClick }: ResultTableProps) {
   const columns = Data?.Columns || [];
-  const rows = Data?.Rows || [];
+  const rows = useMemo(() => (Data?.Rows || []).map((row, index) => ({ Index: index + 1, Row: row })), [Data]);
+  const { Rows: sortedRows, Sort: sort, OnSort: onSort } = useTableSort(rows, resultSortValue);
 
   return (
     <div className="result-table">
@@ -182,19 +228,19 @@ function ResultTable({ Data, OnRowClick }: ResultTableProps) {
         <thead>
           <tr>
             {columns.map(col => (
-              <th key={col.Name} title={col.Name + ' (' + col.Type + ')'}>{col.Name}</th>
+              <SortHeader key={col.Name} Column={col.Name} Title={col.Name + ' (' + col.Type + ')'} Sort={sort} OnSort={onSort}>{col.Name}</SortHeader>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, i) => (
+          {sortedRows.map(({ Index: index, Row: row }) => (
             <tr
-              key={i}
+              key={index}
               title="Click to view result row"
               style={{ cursor: 'pointer' }}
               onClick={event => {
                 if (isInteractiveRowClick(event)) return;
-                OnRowClick({ Index: i + 1, Columns: columns.map(column => column.Name), Row: row });
+                OnRowClick({ Index: index, Columns: columns.map(column => column.Name), Row: row });
               }}
             >
               {columns.map(col => {
@@ -216,6 +262,10 @@ function ResultTable({ Data, OnRowClick }: ResultTableProps) {
       </table>
     </div>
   );
+}
+
+function resultSortValue(item: { Row: Record<string, unknown> }, key: string) {
+  return item.Row[key];
 }
 
 function toCsv(columns: string[], rows: Record<string, unknown>[]) {

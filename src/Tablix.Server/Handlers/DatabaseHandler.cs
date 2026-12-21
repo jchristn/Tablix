@@ -14,6 +14,7 @@ namespace Tablix.Server.Handlers
     using Tablix.Core.Observability;
     using Tablix.Core.Persistence;
     using Tablix.Core.Settings;
+    using Tablix.Server.Services;
     using WatsonWebserver.Core;
     using ApiErrorResponse = Tablix.Core.Models.ApiErrorResponse;
 
@@ -568,13 +569,9 @@ namespace Tablix.Server.Handlers
             }
 
             Stopwatch stopwatch = Stopwatch.StartNew();
-            req.Http.Response.StatusCode = 200;
-            req.Http.Response.ContentType = "text/event-stream";
-            req.Http.Response.ChunkedTransfer = true;
-            req.Http.Response.Headers.Add("Cache-Control", "no-cache");
-            req.Http.Response.Headers.Add("X-Accel-Buffering", "no");
+            await using KeepAliveStream stream = KeepAliveStream.Start(req, _SettingsManager.Settings.Rest.KeepAliveIntervalMs);
 
-            await SendCrawlEventAsync(req, new CrawlProgressEvent
+            await SendCrawlEventAsync(stream, new CrawlProgressEvent
             {
                 EventType = "started",
                 Stage = "queued",
@@ -583,7 +580,7 @@ namespace Tablix.Server.Handlers
                 Percent = 0
             }, false).ConfigureAwait(false);
 
-            await SendCrawlEventAsync(req, new CrawlProgressEvent
+            await SendCrawlEventAsync(stream, new CrawlProgressEvent
             {
                 EventType = "progress",
                 Stage = "loading_configuration",
@@ -593,7 +590,7 @@ namespace Tablix.Server.Handlers
                 TotalMs = stopwatch.Elapsed.TotalMilliseconds
             }, false).ConfigureAwait(false);
 
-            await SendCrawlEventAsync(req, new CrawlProgressEvent
+            await SendCrawlEventAsync(stream, new CrawlProgressEvent
             {
                 EventType = "progress",
                 Stage = "discovering_schema",
@@ -607,12 +604,12 @@ namespace Tablix.Server.Handlers
             {
                 DatabaseDetail detail = await _CrawlCache.CrawlOneAsync(entry, async (update) =>
                 {
-                    await SendCrawlEventAsync(req, CreateCrawlProgressEvent(id, update, stopwatch), false).ConfigureAwait(false);
+                    await SendCrawlEventAsync(stream, CreateCrawlProgressEvent(id, update, stopwatch), false).ConfigureAwait(false);
                 }, TelemetryNames.TriggerApiStream).ConfigureAwait(false);
                 await _Persistence.DatabaseMetadata.SaveCrawlAsync(detail, req.CancellationToken).ConfigureAwait(false);
                 stopwatch.Stop();
 
-                await SendCrawlEventAsync(req, new CrawlProgressEvent
+                await SendCrawlEventAsync(stream, new CrawlProgressEvent
                 {
                     EventType = detail.IsCrawled ? "completed" : "failed",
                     Stage = detail.IsCrawled ? "completed" : "degraded",
@@ -630,7 +627,7 @@ namespace Tablix.Server.Handlers
             catch (Exception ex)
             {
                 stopwatch.Stop();
-                await SendCrawlEventAsync(req, new CrawlProgressEvent
+                await SendCrawlEventAsync(stream, new CrawlProgressEvent
                 {
                     EventType = "failed",
                     Stage = "failed",
@@ -881,14 +878,10 @@ namespace Tablix.Server.Handlers
             return 35;
         }
 
-        private static async Task SendCrawlEventAsync(ApiRequest req, CrawlProgressEvent evt, bool final)
+        private static Task SendCrawlEventAsync(KeepAliveStream stream, CrawlProgressEvent evt, bool final)
         {
             string eventName = String.IsNullOrWhiteSpace(evt.EventType) ? "progress" : evt.EventType;
-            string json = Serializer.SerializeJson(evt, false);
-            string frame = "event: " + eventName + "\n"
-                + "data: " + json + "\n\n";
-            byte[] bytes = Encoding.UTF8.GetBytes(frame);
-            await req.Http.Response.SendChunk(bytes, final, req.CancellationToken).ConfigureAwait(false);
+            return stream.SendAsync(eventName, Serializer.SerializeJson(evt, false), final);
         }
 
         #endregion

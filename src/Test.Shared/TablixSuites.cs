@@ -59,7 +59,8 @@ namespace Test.Shared
                     McpGuidanceSuite(),
                     DockerPackagingSuite(),
                     DashboardApiContractSuite(),
-                    TablixTelemetrySuites.TelemetrySuite()
+                    TablixTelemetrySuites.TelemetrySuite(),
+                    TablixLongRequestSuites.LongRequestSuite()
                 };
             }
         }
@@ -3320,8 +3321,8 @@ namespace Test.Shared
                         string stylesheet = File.ReadAllText(Path.Combine(repositoryRoot, "dashboard", "src", "index.css"));
 
                         Contains(setupWizard, "setup-table-context-table", "Setup wizard table context step should render a table view.");
-                        Contains(setupWizard, "<th>Table</th>", "Setup wizard table context step should have a table-name column.");
-                        Contains(setupWizard, "<th>Context</th>", "Setup wizard table context step should have a context column.");
+                        Contains(setupWizard, "<SortHeader Column=\"Table\"", "Setup wizard table context step should have a table-name column.");
+                        Contains(setupWizard, "<SortHeader Column=\"Context\"", "Setup wizard table context step should have a context column.");
                         Contains(setupWizard, "rows={2}", "Setup wizard table context editors should be compact.");
                         Contains(stylesheet, "table-layout: fixed;", "Setup wizard table context table should use stable column widths.");
                         Contains(stylesheet, "width: 210px;", "Setup wizard table context name column should be constrained.");
@@ -3359,8 +3360,70 @@ namespace Test.Shared
                         Contains(checkRule, "gap: 9px;", "Checkbox labels should separate the box from its text.");
                         DoesNotContain(stylesheet, ".form-group label {", "Form captions should not restyle nested checkbox labels, which removes their spacing.");
                         return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "TablesSortAndRefresh", "Every dashboard table has sortable headers and a refresh icon", ct =>
+                    {
+                        string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
+                        string[] sortable = { "pages/DatabaseListPage.tsx", "pages/ModelsPage.tsx", "pages/TablesPage.tsx", "pages/QueryPage.tsx", "components/ExternalServicesCard.tsx", "components/SetupWizard.tsx" };
+                        foreach (string file in sortable)
+                        {
+                            string text = File.ReadAllText(Path.Combine(source, file));
+                            Contains(text, "<SortHeader", file + " should sort by clicking a column header.");
+                            Contains(text, "<RefreshButton", file + " should have a refresh icon.");
+                        }
+
+                        string detailPage = File.ReadAllText(Path.Combine(source, "pages", "DatabaseDetailPage.tsx"));
+                        Contains(detailPage, "<SortableTable", "Column tables should be sortable.");
+                        Contains(detailPage, "<RefreshButton", "Column tables should have a refresh icon.");
+                        Contains(File.ReadAllText(Path.Combine(source, "components", "SortHeader.tsx")), "aria-sort", "Sort direction should be announced.");
+                        Contains(File.ReadAllText(Path.Combine(source, "utils", "tableContextDrafts.ts")), "drafts[tableId] !== saved[tableId]", "Refreshing should keep unsaved table context.");
+                        return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "OutcomesUseModals", "Test, crawl, and build outcomes open a dialog instead of a card on the page", ct =>
+                    {
+                        string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
+                        string modelsPage = File.ReadAllText(Path.Combine(source, "pages", "ModelsPage.tsx"));
+                        string detailPage = File.ReadAllText(Path.Combine(source, "pages", "DatabaseDetailPage.tsx"));
+
+                        Contains(modelsPage, "<StatusModal", "Provider tests should report in a dialog.");
+                        DoesNotContain(modelsPage, "testResult && !modalOpen", "Provider tests should not reveal a card below the table.");
+                        Contains(detailPage, "<StatusModal", "Connection tests should report in a dialog.");
+                        Contains(detailPage, "<CrawlStatusModal", "Crawl progress should be shown in a dialog.");
+                        Contains(File.ReadAllText(Path.Combine(source, "pages", "TablesPage.tsx")), "<StatusModal", "Table context builds should report in a dialog.");
+                        Contains(File.ReadAllText(Path.Combine(source, "components", "SetupWizard.tsx")), "<StatusModal", "Setup wizard tests should report in a dialog.");
+                        return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "TableDetailsFillViewport", "Table details dialog takes 95% of the viewport", ct =>
+                    {
+                        string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
+                        string rule = CssRule(File.ReadAllText(Path.Combine(source, "index.css")), ".record-view-modal.full");
+                        Contains(rule, "width: 95vw;", "Table details should take 95% of the width.");
+                        Contains(rule, "height: 95dvh;", "Table details should take 95% of the height.");
+                        Contains(File.ReadAllText(Path.Combine(source, "pages", "TablesPage.tsx")), "Size=\"full\"", "The Tables page should open the large dialog.");
+                        return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "LoginRevealsApiKey", "Login page can reveal the API key", ct =>
+                    {
+                        string loginPage = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "dashboard", "src", "pages", "LoginPage.tsx"));
+                        Contains(loginPage, "type={showApiKey ? 'text' : 'password'}", "The reveal button should switch the field type.");
+                        Contains(loginPage, "aria-pressed={showApiKey}", "The reveal button should expose its state.");
+                        return Task.CompletedTask;
+                    }),
+                    Case("DashboardApiContract", "SlowCallsSurviveIdleTimeouts", "Model calls opt in to keep-alives and broken streams are reported", ct =>
+                    {
+                        string source = Path.Combine(FindRepositoryRoot(), "dashboard", "src");
+                        string all = ReadAllDashboardSource(FindRepositoryRoot());
+                        DoesNotMatch(all, "apiFetch\\([`'][^`']*(/build|/v1/chat|/load|/v1/model/test|/v1/model/[^`']*/test)[`']", "Model calls should use apiFetchLong.");
+                        Contains(File.ReadAllText(Path.Combine(source, "pages", "ChatPage.tsx")), "The connection closed before the response finished.", "Chat should say when a stream ends early.");
+                        return Task.CompletedTask;
                     })
                 });
+        }
+
+        private static void DoesNotMatch(string text, string pattern, string message)
+        {
+            Match match = Regex.Match(text, pattern);
+            True(!match.Success, message + " Found: " + match.Value);
         }
 
         private static IDatabaseCrawler UnwrapCrawler(IDatabaseCrawler crawler)
@@ -3453,6 +3516,7 @@ namespace Test.Shared
                 new ApiRouteContract("DELETE", "/v1/model/{id}", "rest.Delete(\"/v1/model/{id}\"", "method: 'DELETE'", "/v1/model/{id}"),
                 new ApiRouteContract("POST", "/v1/model/test", "rest.Post<ProviderConnectivityTestRequest>(\"/v1/model/test\"", "/v1/model/test", "/v1/model/test"),
                 new ApiRouteContract("POST", "/v1/model/{id}/test", "rest.Post(\"/v1/model/{id}/test\"", "/v1/model/${id}/test", "/v1/model/{id}/test"),
+                new ApiRouteContract("POST", "/v1/model/{id}/load", "rest.Post(\"/v1/model/{id}/load\"", "/v1/model/${id}/load", "/v1/model/{id}/load"),
                 new ApiRouteContract("GET", "/v1/database", "rest.Get(\"/v1/database\"", "/v1/database?", "/v1/database"),
                 new ApiRouteContract("GET", "/v1/database/{id}", "rest.Get(\"/v1/database/{id}\"", "/v1/database/${id}", "/v1/database/{id}"),
                 new ApiRouteContract("POST", "/v1/database", "rest.Post<DatabaseEntry>(\"/v1/database\"", "apiFetch('/v1/database', { method: 'POST'", "/v1/database"),
@@ -3469,7 +3533,7 @@ namespace Test.Shared
                 new ApiRouteContract("POST", "/v1/database/{id}/query", "rest.Post<QueryRequest>(\"/v1/database/{id}/query\"", "/query`", "/v1/database/{id}/query"),
                 new ApiRouteContract("GET", "/v1/chat/options", "rest.Get(\"/v1/chat/options\"", "/v1/chat/options", "/v1/chat/options"),
                 new ApiRouteContract("POST", "/v1/chat/prompt", "rest.Post<ChatRequest>(\"/v1/chat/prompt\"", "/v1/chat/prompt", "/v1/chat/prompt"),
-                new ApiRouteContract("POST", "/v1/chat", "rest.Post<ChatRequest>(\"/v1/chat\"", "apiFetch('/v1/chat',", "/v1/chat"),
+                new ApiRouteContract("POST", "/v1/chat", "rest.Post<ChatRequest>(\"/v1/chat\"", "apiFetchLong('/v1/chat',", "/v1/chat"),
                 new ApiRouteContract("POST", "/v1/chat/stream", "rest.Post<ChatRequest>(\"/v1/chat/stream\"", "/v1/chat/stream", "/v1/chat/stream"),
                 new ApiRouteContract("GET", "/v1/settings", "rest.Get(\"/v1/settings\"", "apiFetch('/v1/settings')", "/v1/settings"),
                 new ApiRouteContract("PUT", "/v1/settings", "rest.Put<SettingsUpdateRequest>(\"/v1/settings\"", "method: 'PUT'", "/v1/settings")

@@ -41,6 +41,16 @@ namespace Tablix.Core.Settings
             set { _McpPort = Math.Clamp(value, 1, 65535); }
         }
 
+        /// <summary>
+        /// Longest time in milliseconds that a slow response stays silent before a keep-alive is sent. Keep it below the
+        /// idle timeout of any load balancer or proxy in front of Tablix. Default 15000, minimum 100, maximum 300000.
+        /// </summary>
+        public int KeepAliveIntervalMs
+        {
+            get { return _KeepAliveIntervalMs; }
+            set { _KeepAliveIntervalMs = Math.Clamp(value, 100, 300000); }
+        }
+
         #endregion
 
         #region Private-Members
@@ -48,6 +58,7 @@ namespace Tablix.Core.Settings
         private string _Hostname = "localhost";
         private int _Port = 9100;
         private int _McpPort = 9102;
+        private int _KeepAliveIntervalMs = 15000;
 
         #endregion
 

@@ -376,6 +376,7 @@ export interface RestSettings {
   Port: number;
   Ssl: boolean;
   McpPort: number;
+  KeepAliveIntervalMs: number;
 }
 
 export interface SyslogServerSettings {
@@ -453,6 +454,16 @@ export interface ModelProviderUpdate extends ModelProviderRead {
 
 export interface ProviderConnectivityTestRequest {
   Provider: ModelProviderUpdate;
+}
+
+export interface ModelLoadResponse {
+  Success: boolean;
+  Supported: boolean;
+  ProviderId: string | null;
+  Model: string | null;
+  Message: string | null;
+  Error: string | null;
+  TotalMs: number;
 }
 
 export interface ProviderConnectivityTestResponse {

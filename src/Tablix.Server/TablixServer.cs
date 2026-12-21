@@ -608,17 +608,25 @@ namespace Tablix.Server
                     .WithResponse(404, OpenApiResponseMetadata.NotFound("Provider not found"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
-            rest.Post<ProviderConnectivityTestRequest>("/v1/model/test", _ModelProviderHandler.TestProviderRequestAsync,
+            rest.Post<ProviderConnectivityTestRequest>("/v1/model/test", KeepAlive(_ModelProviderHandler.TestProviderRequestAsync),
                 api => api.WithTag("Models").WithSummary("Test unsaved model provider settings")
                     .WithRequestBody(OpenApiRequestBodyMetadata.Json<ProviderConnectivityTestRequest>("Provider settings to test", true))
                     .WithResponse(200, OpenApiResponseMetadata.Json<ProviderConnectivityTestResponse>("Connectivity result"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
-            rest.Post("/v1/model/{id}/test", _ModelProviderHandler.TestSavedProviderAsync,
+            rest.Post("/v1/model/{id}/test", KeepAlive(_ModelProviderHandler.TestSavedProviderAsync),
                 api => api.WithTag("Models").WithSummary("Test saved model provider")
                     .WithParameter(OpenApiParameterMetadata.Path("id", "Model provider ID"))
                     .WithResponse(200, OpenApiResponseMetadata.Json<ProviderConnectivityTestResponse>("Connectivity result"))
                     .WithResponse(404, OpenApiResponseMetadata.NotFound("Provider not found"))
+                    .WithSecurity("Bearer", Array.Empty<string>()), true);
+
+            rest.Post("/v1/model/{id}/load", KeepAlive(_ModelProviderHandler.LoadModelAsync),
+                api => api.WithTag("Models").WithSummary("Load a saved provider's model into memory, when the provider supports it")
+                    .WithParameter(OpenApiParameterMetadata.Path("id", "Model provider ID"))
+                    .WithResponse(200, OpenApiResponseMetadata.Json<ModelLoadResponse>("Load result"))
+                    .WithResponse(404, OpenApiResponseMetadata.NotFound("Provider not found"))
+                    .WithResponse(409, OpenApiResponseMetadata.Error("Provider is disabled"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
             // Database CRUD routes (require auth)
@@ -699,7 +707,7 @@ namespace Tablix.Server
                     .WithResponse(404, OpenApiResponseMetadata.NotFound("Database or table not found"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
-            rest.Post<BuildTableContextRequest>("/v1/database/{id}/table-context/build", _ChatHandler.BuildAllTableContextsAsync,
+            rest.Post<BuildTableContextRequest>("/v1/database/{id}/table-context/build", KeepAlive(_ChatHandler.BuildAllTableContextsAsync),
                 api => api.WithTag("Context").WithSummary("Build table context for all or selected tables using a model provider")
                     .WithParameter(OpenApiParameterMetadata.Path("id", "Database entry ID"))
                     .WithRequestBody(OpenApiRequestBodyMetadata.Json<BuildTableContextRequest>("Table context build request", true))
@@ -708,7 +716,7 @@ namespace Tablix.Server
                     .WithResponse(409, OpenApiResponseMetadata.Error("Crawl metadata required"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
-            rest.Post<BuildTableContextRequest>("/v1/database/{id}/table-context/{tableId}/build", _ChatHandler.BuildTableContextAsync,
+            rest.Post<BuildTableContextRequest>("/v1/database/{id}/table-context/{tableId}/build", KeepAlive(_ChatHandler.BuildTableContextAsync),
                 api => api.WithTag("Context").WithSummary("Build table context for one table using a model provider")
                     .WithParameter(OpenApiParameterMetadata.Path("id", "Database entry ID"))
                     .WithParameter(OpenApiParameterMetadata.Path("tableId", "Persisted table metadata ID"))
@@ -754,7 +762,7 @@ namespace Tablix.Server
                     .WithResponse(404, OpenApiResponseMetadata.NotFound("Database not found"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
-            rest.Post<BuildContextRequest>("/v1/database/{id}/context/build", _ChatHandler.BuildContextAsync,
+            rest.Post<BuildContextRequest>("/v1/database/{id}/context/build", KeepAlive(_ChatHandler.BuildContextAsync),
                 api => api.WithTag("Context").WithSummary("Build database context using a model provider")
                     .WithParameter(OpenApiParameterMetadata.Path("id", "Database entry ID"))
                     .WithRequestBody(OpenApiRequestBodyMetadata.Json<BuildContextRequest>("Context build request", true))
@@ -804,7 +812,7 @@ namespace Tablix.Server
                     .WithResponse(404, OpenApiResponseMetadata.NotFound("Database or provider not found"))
                     .WithSecurity("Bearer", Array.Empty<string>()), true);
 
-            rest.Post<ChatRequest>("/v1/chat", _ChatHandler.ChatAsync,
+            rest.Post<ChatRequest>("/v1/chat", KeepAlive(_ChatHandler.ChatAsync),
                 api => api.WithTag("Chat").WithSummary("Send a non-streaming chat message")
                     .WithRequestBody(OpenApiRequestBodyMetadata.Json<ChatRequest>("Chat request", true))
                     .WithResponse(200, OpenApiResponseMetadata.Json<ChatResponseResult>("Chat response"))
@@ -888,7 +896,20 @@ namespace Tablix.Server
             await ctx.Response.Send(Serializer.SerializeJson(new ApiErrorResponse(ApiErrorEnum.NotFound, "Route not found."), true)).ConfigureAwait(false);
         }
 
+        private Func<ApiRequest, Task<object>> KeepAlive(Func<ApiRequest, Task<object>> handler)
+        {
+            return LongRunningRequest.Wrap(handler, () => _SettingsManager.Settings.Rest.KeepAliveIntervalMs, DescribeRestException);
+        }
+
         private async Task SendRestExceptionAsync(HttpContextBase ctx, Exception ex)
+        {
+            (int statusCode, object body) = DescribeRestException(ex);
+            ctx.Response.StatusCode = statusCode;
+            ctx.Response.ContentType = Constants.JsonContentType;
+            await ctx.Response.Send(Serializer.SerializeJson(body, true)).ConfigureAwait(false);
+        }
+
+        private (int StatusCode, object Body) DescribeRestException(Exception ex)
         {
             _Logging.Warn(_Header + "exception: " + ex.Message);
 
@@ -921,9 +942,7 @@ namespace Tablix.Server
                 errorType = ApiErrorEnum.Conflict;
             }
 
-            ctx.Response.StatusCode = statusCode;
-            ctx.Response.ContentType = Constants.JsonContentType;
-            await ctx.Response.Send(Serializer.SerializeJson(new ApiErrorResponse(errorType, ex.Message), true)).ConfigureAwait(false);
+            return (statusCode, new ApiErrorResponse(errorType, ex.Message));
         }
 
         private async Task AwaitBackgroundTaskAsync(Task task, string component)

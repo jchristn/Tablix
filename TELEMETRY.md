@@ -164,7 +164,7 @@ Every metric label takes values from a fixed set. Identifiers and free text (dat
 | `db.system.name` | `sqlite`, `postgresql`, `mysql`, `microsoft.sql_server` |
 | `db.operation.name` | `crawl`, `query`, `test_connection` (user databases); `read`, `write` (persistence) |
 | `gen_ai.provider.name` | `openai`, `openai_compatible`, `gemini`, `ollama` |
-| `gen_ai.operation.name` | `chat`, `chat_stream`, `tool_chat`, `tool_chat_stream`, `health_check`, `connectivity_test` |
+| `gen_ai.operation.name` | `chat`, `chat_stream`, `tool_chat`, `tool_chat_stream`, `health_check`, `connectivity_test`, `model_load` |
 | `gen_ai.token.type` | `input`, `output` |
 | `gen_ai.tool.name` | The 13 registered MCP tools (`tablix_discover_databases`, ...) or the three chat tools; anything else is `unknown` |
 | `mode` | `sync`, `stream` |

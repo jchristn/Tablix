@@ -10,14 +10,17 @@ interface RecordViewModalProps {
   Rows: RecordViewRow[];
   OnClose: () => void;
   Actions?: React.ReactNode;
+  /** 'full' fills 95% of the viewport in both directions. */
+  Size?: 'default' | 'full';
+  children?: React.ReactNode;
 }
 
-export default function RecordViewModal({ Open, Title, Subtitle, Rows, OnClose, Actions }: RecordViewModalProps) {
+export default function RecordViewModal({ Open, Title, Subtitle, Rows, OnClose, Actions, Size = 'default', children }: RecordViewModalProps) {
   if (!Open) return null;
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={OnClose}>
-      <div className="modal-panel record-view-modal" role="dialog" aria-modal="true" aria-labelledby="record-view-title" onClick={event => event.stopPropagation()}>
+    <div className={`modal-backdrop${Size === 'full' ? ' full-backdrop' : ''}`} role="presentation" onClick={OnClose}>
+      <div className={`modal-panel record-view-modal${Size === 'full' ? ' full' : ''}`} role="dialog" aria-modal="true" aria-labelledby="record-view-title" onClick={event => event.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h3 id="record-view-title">{Title}</h3>
@@ -28,6 +31,7 @@ export default function RecordViewModal({ Open, Title, Subtitle, Rows, OnClose, 
           </button>
         </div>
 
+        <div className="record-view-body">
         <table className="record-view-table">
           <tbody>
             {Rows.map(row => (
@@ -38,6 +42,8 @@ export default function RecordViewModal({ Open, Title, Subtitle, Rows, OnClose, 
             ))}
           </tbody>
         </table>
+        {children && <div className="record-view-extra">{children}</div>}
+        </div>
 
         <div className="modal-actions" style={{ marginTop: '16px' }}>
           {Actions}

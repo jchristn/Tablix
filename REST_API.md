@@ -32,6 +32,7 @@ Model provider records are stored in `tablix.db`. Read responses never include p
 | `DELETE` | `/v1/model/{id}` | Delete a provider |
 | `POST` | `/v1/model/test` | Test unsaved provider settings |
 | `POST` | `/v1/model/{id}/test` | Test a saved provider |
+| `POST` | `/v1/model/{id}/load` | Load an Ollama model into memory |
 
 ## Databases
 
@@ -53,6 +54,23 @@ Database connection records, crawl metadata, table metadata, relationships, and 
 | `POST` | `/v1/database/{id}/crawl` | Re-crawl database schema |
 | `POST` | `/v1/database/{id}/crawl/stream` | Re-crawl database schema with SSE progress |
 | `POST` | `/v1/database/{id}/query` | Execute a permitted query |
+
+## Keep-Alive for Slow Requests
+
+A model can take minutes to answer, and load balancers close connections that carry no data for a while. Tablix sends data at least every `Rest.KeepAliveIntervalMs` milliseconds (default 15000).
+
+The event streams (`/v1/chat/stream` and `/v1/database/{id}/crawl/stream`) always do this, using SSE comments (`: keep-alive`) that clients ignore.
+
+These JSON endpoints do it for clients that send `Accept: application/json, text/event-stream`: `POST /v1/chat`, `/v1/model/test`, `/v1/model/{id}/test`, `/v1/model/{id}/load`, `/v1/database/{id}/context/build`, `/v1/database/{id}/table-context/build`, and `/v1/database/{id}/table-context/{tableId}/build`. An answer that is ready within the interval is ordinary JSON. A slower one has HTTP status `200` and content type `text/event-stream`, and ends with one `result` event that carries the real status and body:
+
+```text
+: keep-alive
+
+event: result
+data: {"StatusCode":200,"Body":{"Success":true}}
+```
+
+Without that header the endpoints always answer with ordinary JSON.
 
 ## Context
 
@@ -575,6 +593,26 @@ Test unsaved provider settings.
 ### `POST /v1/model/{id}/test`
 
 Test a saved provider. Response shape matches `/v1/model/test`.
+
+### `POST /v1/model/{id}/load`
+
+Load a saved provider's model into memory so that the first chat request does not wait for it. For Ollama, Tablix sends a chat request without messages, which generates nothing. Other provider types cannot load models on request: nothing is sent, and `Supported` is `false`.
+
+**Response** `200 OK`
+
+```json
+{
+  "Success": true,
+  "Supported": true,
+  "ProviderId": "provider_ollama_local",
+  "Model": "gemma3:4b",
+  "Message": "Model is loaded.",
+  "Error": null,
+  "TotalMs": 2516.2
+}
+```
+
+A provider failure is reported with `Success: false` and `Error`. Returns `404` for an unknown provider and `409` for a disabled one.
 
 ---
 
@@ -1639,7 +1677,8 @@ Return form-editable settings.
     "Hostname": "*",
     "Port": 9100,
     "Ssl": false,
-    "McpPort": 9102
+    "McpPort": 9102,
+    "KeepAliveIntervalMs": 15000
   },
   "Logging": {
     "Servers": [],

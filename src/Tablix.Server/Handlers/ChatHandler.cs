@@ -21,6 +21,7 @@ namespace Tablix.Server.Handlers
     using Tablix.Core.Persistence;
     using Tablix.Core.Settings;
     using Tablix.Server.Observability;
+    using Tablix.Server.Services;
     using ApiErrorResponse = Tablix.Core.Models.ApiErrorResponse;
     using CoreChatMessage = Tablix.Core.Models.ChatMessage;
     using PromptChatMessage = PolyPrompt.Models.ChatMessage;
@@ -336,13 +337,9 @@ namespace Tablix.Server.Handlers
             if (preparation.Error != null) return preparation.Error;
             TagChatSpan(preparation);
 
-            req.Http.Response.StatusCode = 200;
-            req.Http.Response.ContentType = "text/event-stream";
-            req.Http.Response.ChunkedTransfer = true;
-            req.Http.Response.Headers.Add("Cache-Control", "no-cache");
-            req.Http.Response.Headers.Add("X-Accel-Buffering", "no");
+            await using KeepAliveStream stream = KeepAliveStream.Start(req, _SettingsManager.Settings.Rest.KeepAliveIntervalMs);
 
-            await SendChatEventAsync(req, new ChatStreamEvent
+            await SendChatEventAsync(stream, new ChatStreamEvent
             {
                 EventType = "started",
                 DatabaseId = preparation.Database.Id,
@@ -353,12 +350,31 @@ namespace Tablix.Server.Handlers
             }, false).ConfigureAwait(false);
 
             using CompletionClientBase client = CreateClient(preparation.Provider);
-            ChatExecutionResult execution = await ExecuteChatResponseStreamingAsync(
-                client,
-                preparation,
-                request,
-                req.CancellationToken,
-                async (evt) => await SendChatEventAsync(req, evt, false).ConfigureAwait(false)).ConfigureAwait(false);
+            ChatExecutionResult execution;
+            try
+            {
+                execution = await ExecuteChatResponseStreamingAsync(
+                    client,
+                    preparation,
+                    request,
+                    req.CancellationToken,
+                    async (evt) => await SendChatEventAsync(stream, evt, false).ConfigureAwait(false)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!req.CancellationToken.IsCancellationRequested)
+            {
+                // The response has started, so the error has to travel as an event.
+                TablixMetrics.RecordError(TelemetryNames.ComponentChat, ex);
+                execution = new ChatExecutionResult
+                {
+                    Success = false,
+                    Error = ex is OperationCanceledException
+                        ? "The model provider did not respond within " + preparation.Provider.RequestTimeoutMs + " ms."
+                        : ex.Message,
+                    Model = preparation.Provider.Model,
+                    ExecutionPath = "provider_exception"
+                };
+            }
+
             FinalizeExecution(preparation, execution);
             state.ExecutionPath = execution.ExecutionPath;
 
@@ -366,7 +382,8 @@ namespace Tablix.Server.Handlers
             {
                 state.Outcome = TelemetryNames.OutcomeFailure;
                 state.ErrorType = "provider_error";
-                await SendChatEventAsync(req, new ChatStreamEvent
+                LogProviderFailure(preparation, execution);
+                await SendChatEventAsync(stream, new ChatStreamEvent
                 {
                     EventType = "error",
                     DatabaseId = preparation.Database.Id,
@@ -380,7 +397,7 @@ namespace Tablix.Server.Handlers
                 return null;
             }
 
-            await SendChatEventAsync(req, new ChatStreamEvent
+            await SendChatEventAsync(stream, new ChatStreamEvent
             {
                 EventType = "completed",
                 DatabaseId = preparation.Database.Id,
@@ -2854,14 +2871,18 @@ namespace Tablix.Server.Handlers
             return Math.Max(1, (int)Math.Ceiling(text.Length / 4.0));
         }
 
-        private static async Task SendChatEventAsync(ApiRequest req, ChatStreamEvent evt, bool final)
+        private void LogProviderFailure(ChatPreparation preparation, ChatExecutionResult execution)
+        {
+            string error = execution.Error ?? "no error message";
+            if (!String.IsNullOrEmpty(preparation.Provider.ApiKey))
+                error = error.Replace(preparation.Provider.ApiKey, "[redacted]", StringComparison.Ordinal);
+            _Logging.Warn("[ChatHandler] chat with provider '" + preparation.Provider.Id + "' failed (" + execution.ExecutionPath + "): " + error);
+        }
+
+        private static Task SendChatEventAsync(KeepAliveStream stream, ChatStreamEvent evt, bool final)
         {
             string eventName = String.IsNullOrWhiteSpace(evt.EventType) ? "message" : evt.EventType;
-            string json = Serializer.SerializeJson(evt, false);
-            string frame = "event: " + eventName + "\n"
-                + "data: " + json + "\n\n";
-            byte[] bytes = Encoding.UTF8.GetBytes(frame);
-            await req.Http.Response.SendChunk(bytes, final, req.CancellationToken).ConfigureAwait(false);
+            return stream.SendAsync(eventName, Serializer.SerializeJson(evt, false), final);
         }
 
         #endregion

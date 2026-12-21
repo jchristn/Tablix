@@ -76,3 +76,22 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
     headers,
   });
 }
+
+/**
+ * For requests that can take minutes, such as model calls. Tablix keeps the connection alive with an event stream when
+ * the answer is slow, so a load balancer does not close it. The caller gets the same response either way.
+ */
+export async function apiFetchLong(path: string, options: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(options.headers);
+  headers.set('Accept', 'application/json, text/event-stream');
+
+  const response = await apiFetch(path, { ...options, headers });
+  if (!(response.headers.get('Content-Type') || '').includes('text/event-stream')) return response;
+
+  const text = await response.text();
+  const frame = text.split('\n\n').find(item => item.startsWith('event: result\n'));
+  if (!frame) throw new Error('The connection closed before the request finished.');
+
+  const result: { StatusCode: number; Body: unknown } = JSON.parse(frame.slice(frame.indexOf('data: ') + 6));
+  return Response.json(result.Body, { status: result.StatusCode });
+}

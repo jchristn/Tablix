@@ -40,6 +40,26 @@ namespace Test.Shared
         public int StatusCode { get; set; } = 200;
 
         /// <summary>
+        /// Time to wait before answering a request, in milliseconds. Default 0.
+        /// </summary>
+        public int DelayMs { get; set; } = 0;
+
+        /// <summary>
+        /// Path of the last request, or null.
+        /// </summary>
+        public string LastPath { get; private set; } = null;
+
+        /// <summary>
+        /// Body of the last request, or null.
+        /// </summary>
+        public string LastBody { get; private set; } = null;
+
+        /// <summary>
+        /// Authorization header of the last request, or null.
+        /// </summary>
+        public string LastAuthorization { get; private set; } = null;
+
+        /// <summary>
         /// Number of requests received.
         /// </summary>
         public int RequestCount
@@ -126,13 +146,18 @@ namespace Test.Shared
                 Interlocked.Increment(ref _RequestCount);
                 _TraceParents.Enqueue(context.Request.Headers["traceparent"]);
 
+                LastPath = context.Request.Url.AbsolutePath;
+                LastAuthorization = context.Request.Headers["Authorization"];
+                LastBody = null;
                 if (context.Request.HasEntityBody)
                 {
                     using (System.IO.StreamReader reader = new System.IO.StreamReader(context.Request.InputStream))
                     {
-                        await reader.ReadToEndAsync().ConfigureAwait(false);
+                        LastBody = await reader.ReadToEndAsync().ConfigureAwait(false);
                     }
                 }
+
+                if (DelayMs > 0) await Task.Delay(DelayMs).ConfigureAwait(false);
 
                 int status = StatusCode;
                 string body = status == 200

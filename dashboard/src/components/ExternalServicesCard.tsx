@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import ClipboardButton from './ClipboardButton';
+import RefreshButton from './RefreshButton';
+import SortHeader from './SortHeader';
 import { translateTooltip } from '../i18n';
+import { useTableSort } from '../utils/tableSort';
 
 type ServiceStatus = 'checking' | 'reachable' | 'unreachable';
 
@@ -27,6 +30,18 @@ const services: ExternalService[] = [
 function serviceUrl(service: ExternalService) {
   const hostname = window.location.hostname || 'localhost';
   return `http://${hostname}:${service.Port}${service.Path}`;
+}
+
+interface ServiceRow {
+  Service: ExternalService;
+  Status: ServiceStatus;
+}
+
+function serviceSortValue(row: ServiceRow, key: string) {
+  if (key === 'Service') return row.Service.Name;
+  if (key === 'URL') return serviceUrl(row.Service);
+  if (key === 'Credentials') return row.Service.Username;
+  return row.Status;
 }
 
 async function probe(url: string): Promise<ServiceStatus> {
@@ -66,6 +81,8 @@ export default function ExternalServicesCard() {
     void runProbes();
   }
 
+  const rows = useMemo(() => services.map(service => ({ Service: service, Status: statuses[service.Key] || 'checking' })), [statuses]);
+  const { Rows: sortedServices, Sort: sort, OnSort: onSort } = useTableSort(rows, serviceSortValue);
   const anyReachable = Object.values(statuses).some(status => status === 'reachable');
   const allChecked = services.every(service => statuses[service.Key] && statuses[service.Key] !== 'checking');
 
@@ -77,9 +94,7 @@ export default function ExternalServicesCard() {
           <span className="muted-text">Observability tools bundled with the Docker stack. Default credentials are for local development only.</span>
         </div>
         <div className="table-list-controls">
-          <button type="button" className="btn-secondary" onClick={refresh} title={translateTooltip('services.refresh')}>
-            Refresh
-          </button>
+          <RefreshButton OnRefresh={refresh} Busy={!allChecked} TooltipKey="services.refresh" />
         </div>
       </div>
 
@@ -92,16 +107,15 @@ export default function ExternalServicesCard() {
       <table className="data-table wide-table">
         <thead>
           <tr>
-            <th title="Bundled service">Service</th>
-            <th title="Browser-reachable URL">URL</th>
-            <th title="Default sign-in for local development">Credentials</th>
-            <th title="Reachability from this browser">Status</th>
+            <SortHeader Column="Service" Title="Bundled service" Sort={sort} OnSort={onSort}>Service</SortHeader>
+            <SortHeader Column="URL" Title="Browser-reachable URL" Sort={sort} OnSort={onSort}>URL</SortHeader>
+            <SortHeader Column="Credentials" Title="Default sign-in for local development" Sort={sort} OnSort={onSort}>Credentials</SortHeader>
+            <SortHeader Column="Status" Title="Reachability from this browser" Sort={sort} OnSort={onSort}>Status</SortHeader>
           </tr>
         </thead>
         <tbody>
-          {services.map(service => {
+          {sortedServices.map(({ Service: service, Status: status }) => {
             const url = serviceUrl(service);
-            const status = statuses[service.Key] || 'checking';
             return (
               <tr key={service.Key}>
                 <td title={service.Purpose}>

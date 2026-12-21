@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { apiFetch } from '../api/client';
+import { apiFetch, apiFetchLong } from '../api/client';
 import ActionMenu, { EllipsisIcon, openActionMenuFromButton, type ActionMenuState } from '../components/ActionMenu';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { isInteractiveRowClick } from '../components/RecordViewModal';
+import RefreshButton from '../components/RefreshButton';
+import SortHeader from '../components/SortHeader';
+import StatusModal from '../components/StatusModal';
 import { translateTooltip } from '../i18n';
+import { formatElapsed } from '../utils/format';
+import { useTableSort } from '../utils/tableSort';
 import type {
   EndpointHealthStatus,
   EnumerationResult,
@@ -62,10 +67,14 @@ export default function ModelsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [provider, setProvider] = useState<ModelProviderUpdate>({ ...emptyProvider });
-  const [testResult, setTestResult] = useState<ProviderConnectivityTestResponse | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [test, setTest] = useState<ProviderTestState | null>(null);
+  const testRunRef = useRef(0);
   const [actionMenu, setActionMenu] = useState<ModelActionMenuState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ModelProviderSummary | null>(null);
   const [healthTarget, setHealthTarget] = useState<ModelProviderSummary | null>(null);
+
+  const { Rows: sortedModels, Sort: sort, OnSort: onSort } = useTableSort(models, modelSortValue);
 
   useEffect(() => { loadModels(); }, []);
   useEffect(() => {
@@ -87,7 +96,6 @@ export default function ModelsPage() {
       const data: ModelProviderRead = await response.json();
       setProvider(normalizeProviderRead(data));
       setEditing(true);
-      setTestResult(null);
       setModalOpen(true);
     }
 
@@ -108,10 +116,15 @@ export default function ModelsPage() {
     }
   }
 
+  async function refreshModels() {
+    setRefreshing(true);
+    await loadModels();
+    setRefreshing(false);
+  }
+
   function openCreate() {
     setProvider({ ...createModelProviderDefaults('Ollama'), Id: `provider_${crypto.randomUUID().slice(0, 8)}` });
     setEditing(false);
-    setTestResult(null);
     setModalOpen(true);
   }
 
@@ -123,7 +136,6 @@ export default function ModelsPage() {
     const data: ModelProviderRead = await response.json();
     setProvider(normalizeProviderRead(data));
     setEditing(true);
-    setTestResult(null);
     setModalOpen(true);
   }
 
@@ -183,23 +195,41 @@ export default function ModelsPage() {
     }
   }
 
-  async function testProvider(id?: string) {
+  async function testProvider(saved?: ModelProviderSummary) {
+    const id = saved?.Id;
+    const run = ++testRunRef.current;
+    const name = saved ? saved.Name || saved.Id : provider.Name || provider.Id || 'Provider';
+    const model = saved ? saved.Model : provider.Model;
+    // A test that was closed or replaced must not reopen the dialog.
+    const finish = (result: ProviderConnectivityTestResponse) => {
+      if (testRunRef.current === run) setTest({ Name: name, Model: model, Result: result });
+    };
+
     setBusy(true);
-    setTestResult(null);
+    setTest({ Name: name, Model: model, Result: null });
     try {
       const response = id
-        ? await apiFetch(`/v1/model/${id}/test`, { method: 'POST' })
-        : await apiFetch('/v1/model/test', { method: 'POST', body: JSON.stringify({ Provider: providerPayload(provider) }) });
+        ? await apiFetchLong(`/v1/model/${id}/test`, { method: 'POST' })
+        : await apiFetchLong('/v1/model/test', { method: 'POST', body: JSON.stringify({ Provider: providerPayload(provider) }) });
 
       if (response.status === 401) { navigate('/login'); return; }
-      const data: ProviderConnectivityTestResponse = await response.json();
-      setTestResult(data);
-      if (!id && data.Success) setMessage('Provider test succeeded.');
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        finish({ Success: false, ProviderId: id || null, Model: model, Message: null, Error: data?.Description || data?.Message || 'The test could not be run.', TotalMs: 0 });
+        return;
+      }
+
+      finish(await response.json());
     } catch {
-      setTestResult({ Success: false, ProviderId: provider.Id, Model: provider.Model, Message: null, Error: 'Could not connect to server.', TotalMs: 0 });
+      finish({ Success: false, ProviderId: id || null, Model: model, Message: null, Error: 'Could not connect to server.', TotalMs: 0 });
     } finally {
       setBusy(false);
     }
+  }
+
+  function closeTest() {
+    testRunRef.current++;
+    setTest(null);
   }
 
   function update(field: keyof ModelProviderUpdate, value: string | number | boolean | null) {
@@ -269,21 +299,28 @@ export default function ModelsPage() {
       {message && <p className="muted-text" style={{ marginBottom: '12px' }}>{message}</p>}
 
       <div className="card">
+        <div className="table-list-header">
+          <span className="muted-text">{models.length} record{models.length !== 1 ? 's' : ''}</span>
+          <div className="table-list-controls">
+            <RefreshButton OnRefresh={refreshModels} Busy={refreshing} />
+          </div>
+        </div>
+
         <table className="data-table wide-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Type</th>
-              <th>Endpoint</th>
-              <th>Model</th>
-              <th>Tools</th>
-              <th>Health</th>
-              <th>Status</th>
+              <SortHeader Column="Name" Sort={sort} OnSort={onSort}>Name</SortHeader>
+              <SortHeader Column="Type" Sort={sort} OnSort={onSort}>Type</SortHeader>
+              <SortHeader Column="Endpoint" Sort={sort} OnSort={onSort}>Endpoint</SortHeader>
+              <SortHeader Column="Model" Sort={sort} OnSort={onSort}>Model</SortHeader>
+              <SortHeader Column="Tools" Sort={sort} OnSort={onSort}>Tools</SortHeader>
+              <SortHeader Column="Health" Sort={sort} OnSort={onSort}>Health</SortHeader>
+              <SortHeader Column="Status" Sort={sort} OnSort={onSort}>Status</SortHeader>
               <th className="actions-column">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {models.map(model => {
+            {sortedModels.map(model => {
               const health = modelHealthPresentation(model, model.Health);
               return (
                 <tr key={model.Id} title="Click to edit model provider" style={{ cursor: 'pointer' }} onClick={event => openModelRow(model, event)}>
@@ -294,7 +331,7 @@ export default function ModelsPage() {
                   <td>{model.Type}</td>
                   <td className="muted-text cell-truncate" title={model.Endpoint || undefined}>{model.Endpoint || '-'}</td>
                   <td>{model.Model || '-'}</td>
-                  <td>{model.UseNativeToolCalls ? 'Native' : model.SupportsNativeToolCalls ? 'Available' : 'Fallback'}</td>
+                  <td>{toolSupportLabel(model)}</td>
                   <td className="model-health-cell">
                     <div className="model-health-inline">
                       <button
@@ -336,12 +373,18 @@ export default function ModelsPage() {
         </table>
       </div>
 
-      {testResult && !modalOpen && (
-        <div className="card" style={{ marginTop: '16px' }}>
-          <strong>{testResult.Success ? 'Provider test succeeded' : 'Provider test failed'}</strong>
-          <p className={testResult.Success ? 'muted-text' : 'error-text'}>{testResult.Message || testResult.Error}</p>
-        </div>
-      )}
+      <StatusModal
+        Open={test != null}
+        Tone={!test?.Result ? 'busy' : test.Result.Success ? 'success' : 'error'}
+        Title={!test?.Result ? 'Testing Provider' : test.Result.Success ? 'Provider test succeeded' : 'Provider test failed'}
+        Subtitle={test?.Name}
+        Message={!test?.Result ? 'Sending a small request to the model. A model that is not loaded yet can take a while to answer.' : test.Result.Message || test.Result.Error}
+        Facts={test?.Result ? [
+          { Label: 'Model', Value: test.Result.Model || test.Model || '-' },
+          { Label: 'Elapsed', Value: formatElapsed(test.Result.TotalMs) },
+        ] : []}
+        OnClose={closeTest}
+      />
 
       <ActionMenu
         State={actionMenu}
@@ -361,7 +404,7 @@ export default function ModelsPage() {
             Label: 'Test',
             TooltipKey: 'actions.test',
             Disabled: busy,
-            OnClick: () => testProvider(actionMenu.Model.Id)
+            OnClick: () => testProvider(actionMenu.Model)
           },
           {
             Label: 'Delete',
@@ -443,10 +486,6 @@ export default function ModelsPage() {
                 <textarea title={translateTooltip('models.systemPrompt')} rows={3} value={provider.SystemPrompt || ''} onChange={event => update('SystemPrompt', event.target.value)} />
               </div>
 
-              {testResult && (
-                <p className={testResult.Success ? 'muted-text' : 'error-text'}>{testResult.Message || testResult.Error}</p>
-              )}
-
               <div className="modal-actions">
                 <button type="button" className="btn-secondary" title={translateTooltip('models.cancel')} onClick={() => setModalOpen(false)} disabled={busy}>Cancel</button>
                 <button type="button" className="btn-secondary" title={translateTooltip('models.modalTest')} onClick={() => testProvider()} disabled={busy}>Test</button>
@@ -466,6 +505,28 @@ export default function ModelsPage() {
       )}
     </div>
   );
+}
+
+interface ProviderTestState {
+  Name: string;
+  Model: string | null;
+  Result: ProviderConnectivityTestResponse | null;
+}
+
+function toolSupportLabel(model: ModelProviderSummary) {
+  return model.UseNativeToolCalls ? 'Native' : model.SupportsNativeToolCalls ? 'Available' : 'Fallback';
+}
+
+function modelSortValue(model: ModelProviderSummary, key: string) {
+  switch (key) {
+    case 'Name': return model.Name || model.Id;
+    case 'Type': return model.Type;
+    case 'Endpoint': return model.Endpoint;
+    case 'Model': return model.Model;
+    case 'Tools': return toolSupportLabel(model);
+    case 'Health': return modelHealthPresentation(model, model.Health).Label;
+    default: return model.Enabled ? 'Enabled' : 'Disabled';
+  }
 }
 
 interface ModelActionMenuState extends ActionMenuState {

@@ -4,6 +4,10 @@ namespace Tablix.Server.Handlers
     using System.Collections.Generic;
     using System.Diagnostics;
     using System.Linq;
+    using System.Net.Http;
+    using System.Net.Http.Headers;
+    using System.Text;
+    using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
     using PolyPrompt.Clients;
@@ -25,6 +29,9 @@ namespace Tablix.Server.Handlers
     /// </summary>
     public class ModelProviderHandler
     {
+        // Each call sets its own timeout from the provider settings.
+        private static readonly HttpClient _HttpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+
         private readonly SettingsManager _SettingsManager;
         private readonly DatabaseDriverBase _Persistence;
         private readonly LoggingModule _Logging;
@@ -258,6 +265,118 @@ namespace Tablix.Server.Handlers
 
             ModelProviderSettings provider = await ResolveProviderForTestAsync(request.Provider, req.CancellationToken).ConfigureAwait(false);
             return await TestProviderAsync(provider, req.CancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Load a saved provider's model into memory so that the first chat request does not wait for it.
+        /// Only Ollama loads models on request; for other provider types nothing is sent.
+        /// </summary>
+        /// <param name="req">REST request.</param>
+        /// <returns>Load result.</returns>
+        public async Task<object> LoadModelAsync(ApiRequest req)
+        {
+            string id = req.Parameters["id"];
+            ModelProviderSettings provider = await _Persistence.ModelProviders.ReadAsync(id, req.CancellationToken).ConfigureAwait(false);
+            if (provider == null)
+            {
+                req.Http.Response.StatusCode = 404;
+                return new ApiErrorResponse(ApiErrorEnum.NotFound, "Provider '" + id + "' not found.");
+            }
+
+            if (!provider.Enabled)
+            {
+                req.Http.Response.StatusCode = 409;
+                return new ApiErrorResponse(ApiErrorEnum.Conflict, "Provider '" + id + "' is disabled.");
+            }
+
+            ModelLoadResponse result = new ModelLoadResponse
+            {
+                ProviderId = provider.Id,
+                Model = provider.Model,
+                Supported = provider.Type == ModelProviderTypeEnum.Ollama
+            };
+
+            if (!result.Supported)
+            {
+                result.Message = "This provider type does not load models on request.";
+                return result;
+            }
+
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            try
+            {
+                await LoadOllamaModelAsync(provider, req.CancellationToken).ConfigureAwait(false);
+                result.Success = true;
+                result.Message = "Model is loaded.";
+            }
+            catch (Exception ex) when (!req.CancellationToken.IsCancellationRequested)
+            {
+                result.Error = ex is OperationCanceledException
+                    ? "The model did not load within " + provider.RequestTimeoutMs + " ms."
+                    : Sanitize(ex.Message, provider.ApiKey);
+                _Logging.Warn("[ModelProviderHandler] could not load the model of provider '" + provider.Id + "': " + result.Error);
+            }
+
+            result.TotalMs = stopwatch.Elapsed.TotalMilliseconds;
+            return result;
+        }
+
+        private static async Task LoadOllamaModelAsync(ModelProviderSettings provider, CancellationToken token)
+        {
+            using ModelCallScope modelCall = ModelCallScope.Start(provider, TelemetryNames.ModelOperationModelLoad);
+            try
+            {
+                if (String.IsNullOrWhiteSpace(provider.Endpoint)) throw new ArgumentException("Provider endpoint is required.");
+                if (String.IsNullOrWhiteSpace(provider.Model)) throw new ArgumentException("Provider model is required.");
+
+                // A chat request without messages makes Ollama load the model and return without generating anything.
+                using HttpRequestMessage request = new HttpRequestMessage(System.Net.Http.HttpMethod.Post, provider.Endpoint.TrimEnd('/') + "/api/chat");
+                request.Content = new StringContent(
+                    JsonSerializer.Serialize(new Dictionary<string, object> { ["model"] = provider.Model, ["messages"] = Array.Empty<object>(), ["stream"] = false }),
+                    Encoding.UTF8,
+                    "application/json");
+                if (!String.IsNullOrWhiteSpace(provider.ApiKey))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+
+                using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(provider.RequestTimeoutMs);
+                using HttpResponseMessage response = await _HttpClient.SendAsync(request, timeout.Token).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    modelCall.Complete(true, provider.Model, (int)response.StatusCode, null, 0, null);
+                    return;
+                }
+
+                string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                string error = DescribeOllamaError((int)response.StatusCode, body);
+                modelCall.Complete(false, provider.Model, (int)response.StatusCode, null, 0, error);
+                throw new HttpRequestException(error);
+            }
+            catch (Exception ex)
+            {
+                modelCall.Complete(ex);
+                throw;
+            }
+        }
+
+        private static string DescribeOllamaError(int statusCode, string body)
+        {
+            string detail = body?.Trim();
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(detail ?? String.Empty);
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty("error", out JsonElement error)
+                    && error.ValueKind == JsonValueKind.String)
+                    detail = error.GetString();
+            }
+            catch (JsonException)
+            {
+                // A proxy in front of Ollama may answer with HTML or plain text.
+            }
+
+            if (String.IsNullOrEmpty(detail)) return "HTTP " + statusCode + ".";
+            return "HTTP " + statusCode + ": " + (detail.Length > 500 ? detail.Substring(0, 500) : detail);
         }
 
         private async Task<ModelProviderSettings> ResolveProviderForTestAsync(ModelProviderSettings provider, CancellationToken token)

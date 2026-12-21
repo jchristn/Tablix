@@ -7,6 +7,9 @@
 - Added multi-statement queries for the REST query endpoint and dashboard Query page, off by default and enabled per database with `AllowMultiStatement`. Every statement is validated before any runs, and the batch runs in one transaction that is rolled back on the first failure. An outer `START TRANSACTION`/`BEGIN` and `COMMIT` pair is accepted. MCP and chat always run one statement at a time.
 - Added `RowsAffected`, `Statements`, and `RolledBack` to `QueryResult`. The Query page shows rows affected and the outcome of each statement.
 - Added the `batch` value to the `statement` telemetry label.
+- Added `POST /v1/model/{id}/load`, which loads an Ollama model into memory without generating anything. The Chat page calls it when a model is selected and shows whether the model is loading, loaded, or failed to load.
+- Added `Rest.KeepAliveIntervalMs` (default 15000) and keep-alives for slow responses. Slow model endpoints can opt in with `Accept: text/event-stream`; clients that do not opt in see no change.
+- Added sorting by column header and a refresh icon to every dashboard table, and a button on the sign-in page that reveals the API key.
 - Added a dialect-aware SQL tokenizer and statement classifier, ported from Hugo, with its classifier test table.
 
 ### Security
@@ -15,6 +18,9 @@
 
 ### Changed
 
+- Provider tests, connection tests, crawl progress, and table context builds now report in a dialog instead of a card or text elsewhere on the page.
+- Clicking a table on the Tables page opens a dialog that fills 95% of the window and lists the table's columns, relationships, and indexes.
+- Rebuilt the Database Intelligence card so long table and column names wrap inside it.
 - Redesigned the dashboard: a sidebar with grouped navigation and an active-page marker (a slide-out menu on narrow screens), a slim top bar, new light and dark palettes, and restyled tables, forms, badges, dialogs, chat, and sign-in. Save and Cancel stay visible while long dialogs scroll.
 - Semicolons inside strings, comments, and quoted names no longer cause a query to be rejected, and repeated trailing semicolons are ignored.
 - Queries that worked before can now need more permissions: `CREATE` for `SELECT ... INTO`, `UPDATE` for locking reads, `CALL` for side-effecting functions, `EXEC` for dangerous ones, and `DELETE` for a `MERGE` that deletes.
@@ -25,6 +31,9 @@
 ### Fixed
 
 - Checkboxes in the database form are no longer pressed against their labels.
+- Chat, context generation, and provider tests no longer lose their connection behind a load balancer when a model is silent for longer than its idle timeout (60 seconds by default on an AWS Application Load Balancer). Health checks passed while this happened, because they finish quickly.
+- A chat stream that fails after it has started now ends with an `error` event, the failure is logged, and the dashboard says when a stream ends early.
+- A failed action on the database page no longer replaces the whole page with the error text, and refreshing keeps table context that has not been saved.
 
 ## v0.3.1 - ALPHA (2026-10-03)
 

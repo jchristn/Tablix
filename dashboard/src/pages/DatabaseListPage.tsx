@@ -1,20 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { apiFetch } from '../api/client';
+import { apiFetch, apiFetchLong } from '../api/client';
 import ActionMenu, { EllipsisIcon, openActionMenuFromButton, type ActionMenuState } from '../components/ActionMenu';
 import ConfirmDialog from '../components/ConfirmDialog';
 import DatabaseFormModal from '../components/DatabaseFormModal';
 import ExternalServicesCard from '../components/ExternalServicesCard';
 import { isInteractiveRowClick } from '../components/RecordViewModal';
+import RefreshButton from '../components/RefreshButton';
+import SortHeader from '../components/SortHeader';
 import { translateTooltip } from '../i18n';
+import { useTableSort } from '../utils/tableSort';
 import type { BuildContextResponse, ChatOptionsResponse, DatabaseSummary, EnumerationResult, ModelProviderSummary } from '../types';
 
 export default function DatabaseListPage() {
-  const [result, setResult] = useState<EnumerationResult<DatabaseSummary> | null>(null);
+  const [databases, setDatabases] = useState<DatabaseSummary[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [providers, setProviders] = useState<ModelProviderSummary[]>([]);
   const [defaultProviderId, setDefaultProviderId] = useState('');
   const [error, setError] = useState('');
-  const [skip, setSkip] = useState(0);
+  const [page, setPage] = useState(1);
   const [jumpPage, setJumpPage] = useState('');
   const [contextTarget, setContextTarget] = useState<DatabaseSummary | null>(null);
   const [contextPrompt, setContextPrompt] = useState('');
@@ -27,22 +31,36 @@ export default function DatabaseListPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [formDatabaseId, setFormDatabaseId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const maxResults = 20;
+  const pageSize = 20;
   const navigate = useNavigate();
 
-  useEffect(() => { loadDatabases(); }, [skip]);
+  useEffect(() => { loadDatabases(); }, []);
   useEffect(() => { loadChatOptions(); }, []);
   async function loadDatabases() {
     try {
-      const response = await apiFetch(`/v1/database?maxResults=${maxResults}&skip=${skip}`);
-      if (response.status === 401) { navigate('/login'); return; }
-      if (!response.ok) { setError('Failed to load databases.'); return; }
-      const data: EnumerationResult<DatabaseSummary> = await response.json();
-      setResult(data);
+      // Load every entry so that sorting orders the whole list and not just the visible page.
+      const loaded: DatabaseSummary[] = [];
+      let finished = false;
+      while (!finished) {
+        const response = await apiFetch(`/v1/database?maxResults=1000&skip=${loaded.length}`);
+        if (response.status === 401) { navigate('/login'); return; }
+        if (!response.ok) { setError('Failed to load databases.'); return; }
+        const data: EnumerationResult<DatabaseSummary> = await response.json();
+        loaded.push(...data.Objects);
+        finished = data.EndOfResults || data.Objects.length === 0;
+      }
+
+      setDatabases(loaded);
       setError('');
     } catch {
       setError('Could not connect to server.');
     }
+  }
+
+  async function refreshDatabases() {
+    setRefreshing(true);
+    await loadDatabases();
+    setRefreshing(false);
   }
 
   async function loadChatOptions() {
@@ -58,13 +76,15 @@ export default function DatabaseListPage() {
     }
   }
 
-  const totalRecords = result ? Number(result.TotalRecords) : 0;
-  const totalPages = Math.max(1, Math.ceil(totalRecords / maxResults));
-  const currentPage = Math.floor(skip / maxResults) + 1;
+  const allDatabases = useMemo(() => databases || [], [databases]);
+  const { Rows: sortedDatabases, Sort: sort, OnSort: onSort } = useTableSort(allDatabases, databaseSortValue);
+  const totalRecords = allDatabases.length;
+  const totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleDatabases = sortedDatabases.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
-  function goToPage(page: number) {
-    const clamped = Math.max(1, Math.min(page, totalPages));
-    setSkip((clamped - 1) * maxResults);
+  function goToPage(nextPage: number) {
+    setPage(Math.max(1, Math.min(nextPage, totalPages)));
   }
 
   function handleJump(e: React.FormEvent) {
@@ -158,7 +178,7 @@ export default function DatabaseListPage() {
     setContextResult('');
 
     try {
-      const response = await apiFetch(`/v1/database/${contextTarget.Id}/context/build`, {
+      const response = await apiFetchLong(`/v1/database/${contextTarget.Id}/context/build`, {
         method: 'POST',
         body: JSON.stringify({
           ProviderId: contextProviderId || null,
@@ -194,7 +214,7 @@ export default function DatabaseListPage() {
 
       {error && <p className="error-text">{error}</p>}
 
-      {result && (
+      {databases && (
         <div className="card">
           <div className="table-list-header">
             <span className="muted-text" title="Total number of configured databases">{totalRecords} record{totalRecords !== 1 ? 's' : ''}</span>
@@ -215,7 +235,7 @@ export default function DatabaseListPage() {
 
               <button
                 className="btn-secondary"
-                disabled={result.EndOfResults}
+                disabled={currentPage >= totalPages}
                 onClick={() => goToPage(currentPage + 1)}
                 title="Go to the next page"
               >
@@ -235,28 +255,22 @@ export default function DatabaseListPage() {
                 <button type="submit" className="btn-secondary" title="Jump to the specified page">Go</button>
               </form>
 
-              <button
-                className="btn-secondary"
-                onClick={loadDatabases}
-                title="Reload the database list from the server"
-              >
-                Refresh
-              </button>
+              <RefreshButton OnRefresh={refreshDatabases} Busy={refreshing} />
             </div>
           </div>
 
           <table className="data-table wide-table">
             <thead>
               <tr>
-                <th title="Unique database entry identifier">ID</th>
-                <th title="Human-readable display name">Name</th>
-                <th title="Database engine type">Type</th>
-                <th title="Database schema">Schema</th>
+                <SortHeader Column="Id" Title="Unique database entry identifier" Sort={sort} OnSort={onSort}>ID</SortHeader>
+                <SortHeader Column="Name" Title="Human-readable display name" Sort={sort} OnSort={onSort}>Name</SortHeader>
+                <SortHeader Column="Type" Title="Database engine type" Sort={sort} OnSort={onSort}>Type</SortHeader>
+                <SortHeader Column="Schema" Title="Database schema" Sort={sort} OnSort={onSort}>Schema</SortHeader>
                 <th className="actions-column" title={translateTooltip('actions.open')}>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {result.Objects.map(db => (
+              {visibleDatabases.map(db => (
                 <tr key={db.Id} title="Click to view database record" style={{ cursor: 'pointer' }} onClick={event => openDatabaseRow(db, event)}>
                   <td><Link to={`/databases/${db.Id}`} title={'View details for ' + db.Id}>{db.Id}</Link></td>
                   <td title={db.Name || '-'}>{db.Name || '-'}</td>
@@ -275,7 +289,7 @@ export default function DatabaseListPage() {
                   </td>
                 </tr>
               ))}
-              {result.Objects.length === 0 && (
+              {totalRecords === 0 && (
                 <tr><td colSpan={5} style={{ textAlign: 'center' }} className="muted-text">No databases configured.</td></tr>
               )}
             </tbody>
@@ -385,6 +399,15 @@ export default function DatabaseListPage() {
       )}
     </div>
   );
+}
+
+function databaseSortValue(db: DatabaseSummary, key: string) {
+  switch (key) {
+    case 'Name': return db.Name;
+    case 'Type': return db.Type;
+    case 'Schema': return db.Schema;
+    default: return db.Id;
+  }
 }
 
 interface DatabaseActionMenuState extends ActionMenuState {

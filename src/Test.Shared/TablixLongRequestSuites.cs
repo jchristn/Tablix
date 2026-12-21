@@ -1,0 +1,282 @@
+namespace Test.Shared
+{
+    using System;
+    using System.Collections.Generic;
+    using System.IO;
+    using System.Net;
+    using System.Net.Http;
+    using System.Net.Sockets;
+    using System.Text;
+    using System.Text.Json;
+    using System.Threading;
+    using System.Threading.Tasks;
+    using Tablix.Core.Helpers;
+    using Tablix.Core.Settings;
+    using Tablix.Server;
+    using Touchstone.Core;
+
+    /// <summary>
+    /// Tests for requests that wait on a slow model provider: loading a model on request, and keeping the connection
+    /// alive while the provider is silent so that load balancers do not close it.
+    /// </summary>
+    public static class TablixLongRequestSuites
+    {
+        #region Private-Members
+
+        private const string _ApiKey = "sk-long-request-secret";
+        private const int _IntervalMs = 100;
+        private const int _SlowMs = 700;
+
+        #endregion
+
+        #region Public-Methods
+
+        /// <summary>
+        /// Long request suite.
+        /// </summary>
+        /// <returns>Suite descriptor.</returns>
+        public static TestSuiteDescriptor LongRequestSuite()
+        {
+            return new TestSuiteDescriptor(
+                suiteId: "LongRequests",
+                displayName: "Long requests",
+                cases: new List<TestCaseDescriptor>
+                {
+                    TablixSuites.Case("LongRequests", "KeepAliveIntervalClamps", "Keep-alive interval defaults to 15 seconds and clamps", KeepAliveIntervalClampsAsync),
+                    TablixSuites.Case("LongRequests", "ModelLoad", "Model load sends an empty chat to Ollama and nothing to other providers", token => WithServerAsync(ModelLoadAsync, token)),
+                    TablixSuites.Case("LongRequests", "SlowJsonStaysAlive", "Slow JSON requests send keep-alives and then the original status and body", token => WithServerAsync(SlowJsonStaysAliveAsync, token)),
+                    TablixSuites.Case("LongRequests", "SlowChatStreamStaysAlive", "Chat streams send keep-alives while the provider is silent", token => WithServerAsync(SlowChatStreamStaysAliveAsync, token))
+                });
+        }
+
+        #endregion
+
+        #region Cases
+
+        private static Task KeepAliveIntervalClampsAsync(CancellationToken token)
+        {
+            RestSettings rest = new RestSettings();
+            Equal(15000, rest.KeepAliveIntervalMs, "Default interval mismatch.");
+            rest.KeepAliveIntervalMs = 0;
+            Equal(100, rest.KeepAliveIntervalMs, "Low clamp mismatch.");
+            rest.KeepAliveIntervalMs = Int32.MaxValue;
+            Equal(300000, rest.KeepAliveIntervalMs, "High clamp mismatch.");
+            return Task.CompletedTask;
+        }
+
+        private static async Task ModelLoadAsync(HttpClient http, FakeModelProvider fake, CancellationToken token)
+        {
+            await AddProviderAsync(http, "ollama", "Ollama", fake.RootUrl, true, token).ConfigureAwait(false);
+            await AddProviderAsync(http, "openai", "OpenAI", fake.BaseUrl, true, token).ConfigureAwait(false);
+            await AddProviderAsync(http, "disabled", "Ollama", fake.RootUrl, false, token).ConfigureAwait(false);
+
+            Reply loaded = await SendAsync(http, "/v1/model/ollama/load", null, false, token).ConfigureAwait(false);
+            Equal(200, loaded.StatusCode, "Load status mismatch: " + loaded.Body);
+            using (JsonDocument document = JsonDocument.Parse(loaded.Body))
+            {
+                True(document.RootElement.GetProperty("Success").GetBoolean(), "Load should succeed: " + loaded.Body);
+                True(document.RootElement.GetProperty("Supported").GetBoolean(), "Ollama should support loading.");
+                Equal("fake-model", document.RootElement.GetProperty("Model").GetString(), "Loaded model mismatch.");
+            }
+
+            Equal("/api/chat", fake.LastPath, "Load should use the chat endpoint without a doubled slash.");
+            Equal("Bearer " + _ApiKey, fake.LastAuthorization, "Load should authenticate.");
+            using (JsonDocument document = JsonDocument.Parse(fake.LastBody))
+            {
+                Equal("fake-model", document.RootElement.GetProperty("model").GetString(), "Requested model mismatch.");
+                Equal(0, document.RootElement.GetProperty("messages").GetArrayLength(), "Load should not send a prompt.");
+            }
+
+            fake.StatusCode = 500;
+            Reply failed = await SendAsync(http, "/v1/model/ollama/load", null, false, token).ConfigureAwait(false);
+            Equal(200, failed.StatusCode, "A provider failure is a result, not a server error.");
+            Contains(failed.Body, "simulated provider failure", "Load failure should carry the provider's error.");
+            DoesNotContain(failed.Body, _ApiKey, "Load results must not contain the API key.");
+
+            int requests = fake.RequestCount;
+            Reply unsupported = await SendAsync(http, "/v1/model/openai/load", null, false, token).ConfigureAwait(false);
+            using (JsonDocument document = JsonDocument.Parse(unsupported.Body))
+                True(!document.RootElement.GetProperty("Supported").GetBoolean(), "OpenAI should not support loading.");
+            Equal(409, (await SendAsync(http, "/v1/model/disabled/load", null, false, token).ConfigureAwait(false)).StatusCode, "Disabled provider status mismatch.");
+            Equal(404, (await SendAsync(http, "/v1/model/missing/load", null, false, token).ConfigureAwait(false)).StatusCode, "Missing provider status mismatch.");
+            Equal(requests, fake.RequestCount, "Nothing should be sent for unsupported, disabled, or missing providers.");
+        }
+
+        private static async Task SlowJsonStaysAliveAsync(HttpClient http, FakeModelProvider fake, CancellationToken token)
+        {
+            await AddProviderAsync(http, "ollama", "Ollama", fake.RootUrl, true, token).ConfigureAwait(false);
+            await AddProviderAsync(http, "openai", "OpenAI", fake.BaseUrl, true, token).ConfigureAwait(false);
+
+            Reply missing = await SendAsync(http, "/v1/model/missing/load", null, true, token).ConfigureAwait(false);
+            Equal(404, missing.StatusCode, "A fast answer should keep its own status.");
+            Equal("application/json", missing.ContentType, "A fast answer should stay plain JSON.");
+
+            fake.DelayMs = _SlowMs;
+            Reply plain = await SendAsync(http, "/v1/model/ollama/load", null, false, token).ConfigureAwait(false);
+            Equal("application/json", plain.ContentType, "Clients that did not opt in should get plain JSON.");
+
+            Reply slow = await SendAsync(http, "/v1/model/ollama/load", null, true, token).ConfigureAwait(false);
+            Equal("text/event-stream", slow.ContentType, "A slow answer should be an event stream.");
+            True(CountOf(slow.Body, ": keep-alive\n\n") >= 3, "Keep-alives should repeat while waiting: " + slow.Body);
+            using (JsonDocument document = ResultOf(slow.Body))
+            {
+                Equal(200, document.RootElement.GetProperty("StatusCode").GetInt32(), "Result status mismatch.");
+                True(document.RootElement.GetProperty("Body").GetProperty("Success").GetBoolean(), "Result body mismatch: " + slow.Body);
+            }
+
+            // A failure after the event stream began still reports the status the endpoint chose.
+            fake.StatusCode = 500;
+            Reply failed = await SendAsync(http, "/v1/chat", ChatBody("openai"), true, token).ConfigureAwait(false);
+            Equal("text/event-stream", failed.ContentType, "A slow failure should be an event stream.");
+            using (JsonDocument document = ResultOf(failed.Body))
+                Equal(502, document.RootElement.GetProperty("StatusCode").GetInt32(), "Failure status mismatch: " + failed.Body);
+        }
+
+        private static async Task SlowChatStreamStaysAliveAsync(HttpClient http, FakeModelProvider fake, CancellationToken token)
+        {
+            await AddProviderAsync(http, "openai", "OpenAI", fake.BaseUrl, true, token).ConfigureAwait(false);
+            fake.DelayMs = _SlowMs;
+            fake.StatusCode = 500;
+
+            Reply reply = await SendAsync(http, "/v1/chat/stream", ChatBody("openai"), false, token).ConfigureAwait(false);
+            int started = reply.Body.IndexOf("event: started\n", StringComparison.Ordinal);
+            int alive = reply.Body.IndexOf(": keep-alive\n\n", StringComparison.Ordinal);
+            int ended = reply.Body.IndexOf("event: error\n", StringComparison.Ordinal);
+            True(started >= 0 && alive > started && ended > alive, "Expected started, keep-alives, then error: " + reply.Body);
+            True(CountOf(reply.Body, ": keep-alive\n\n") >= 3, "Keep-alives should repeat while the provider is silent: " + reply.Body);
+            True(reply.Body.EndsWith("\n\n", StringComparison.Ordinal) && reply.Body.LastIndexOf(": keep-alive", StringComparison.Ordinal) < ended, "Nothing should follow the last event.");
+        }
+
+        #endregion
+
+        #region Helpers
+
+        private sealed record Reply(int StatusCode, string ContentType, string Body);
+
+        private static async Task WithServerAsync(Func<HttpClient, FakeModelProvider, CancellationToken, Task> test, CancellationToken token)
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "tablix_long_requests_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string settingsFile = Path.Combine(directory, "tablix.json");
+            string sampleDb = Path.Combine(directory, "sample.db");
+            File.Copy(Path.Combine(TablixSuites.FindRepositoryRoot(), "docker", "database.db"), sampleDb, true);
+
+            TablixSettings settings = new TablixSettings();
+            settings.Rest.Hostname = "127.0.0.1";
+            settings.Rest.Port = FreePort();
+            settings.Rest.McpPort = FreePort();
+            settings.Rest.KeepAliveIntervalMs = _IntervalMs;
+            settings.Persistence.Filename = "tablix.db";
+            settings.Logging.ConsoleLogging = false;
+            settings.Logging.FileLogging = false;
+            settings.Telemetry.OtlpEnable = false;
+            settings.Telemetry.PrometheusEnable = false;
+            File.WriteAllText(settingsFile, Serializer.SerializeJson(settings, true));
+
+            using FakeModelProvider fake = new FakeModelProvider();
+            using HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(30), BaseAddress = new Uri("http://127.0.0.1:" + settings.Rest.Port) };
+            http.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer tablixadmin");
+            TablixServer server = new TablixServer(settingsFile);
+            try
+            {
+                await server.StartAsync(token).ConfigureAwait(false);
+                await WaitForServerAsync(http, token).ConfigureAwait(false);
+                Reply database = await SendAsync(http, "/v1/database", "{\"Id\":\"long_db\",\"Name\":\"Long\",\"Type\":\"Sqlite\",\"Filename\":" + JsonSerializer.Serialize(sampleDb) + ",\"AllowedQueries\":[\"SELECT\"]}", false, token).ConfigureAwait(false);
+                Equal(201, database.StatusCode, "Adding the database failed: " + database.Body);
+                await test(http, fake, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                await server.StopAsync().ConfigureAwait(false);
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                try { Directory.Delete(directory, true); } catch (Exception) { }
+            }
+        }
+
+        private static async Task WaitForServerAsync(HttpClient http, CancellationToken token)
+        {
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                try
+                {
+                    using HttpResponseMessage response = await http.GetAsync("/", token).ConfigureAwait(false);
+                    if (response.IsSuccessStatusCode) return;
+                }
+                catch (HttpRequestException)
+                {
+                }
+
+                await Task.Delay(100, token).ConfigureAwait(false);
+            }
+
+            throw new TimeoutException("The server did not start.");
+        }
+
+        private static async Task AddProviderAsync(HttpClient http, string id, string type, string endpoint, bool enabled, CancellationToken token)
+        {
+            string body = "{\"Id\":\"" + id + "\",\"Name\":\"" + id + "\",\"Type\":\"" + type + "\",\"Endpoint\":\"" + endpoint + "\",\"ApiKey\":\"" + _ApiKey
+                + "\",\"Model\":\"fake-model\",\"Enabled\":" + (enabled ? "true" : "false") + ",\"HealthCheckEnabled\":false}";
+            Reply reply = await SendAsync(http, "/v1/model", body, false, token).ConfigureAwait(false);
+            Equal(201, reply.StatusCode, "Adding provider failed: " + reply.Body);
+        }
+
+        private static string ChatBody(string providerId)
+        {
+            return "{\"DatabaseId\":\"long_db\",\"ProviderId\":\"" + providerId + "\",\"Messages\":[{\"Role\":\"user\",\"Content\":\"Say hello.\"}]}";
+        }
+
+        private static async Task<Reply> SendAsync(HttpClient http, string path, string body, bool acceptEvents, CancellationToken token)
+        {
+            using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, path);
+            if (body != null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            if (acceptEvents) request.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
+            using HttpResponseMessage response = await http.SendAsync(request, token).ConfigureAwait(false);
+            string content = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            return new Reply((int)response.StatusCode, response.Content.Headers.ContentType?.MediaType, content);
+        }
+
+        private static JsonDocument ResultOf(string stream)
+        {
+            const string marker = "event: result\ndata: ";
+            int start = stream.IndexOf(marker, StringComparison.Ordinal);
+            True(start >= 0, "The stream has no result event: " + stream);
+            start += marker.Length;
+            return JsonDocument.Parse(stream.Substring(start, stream.IndexOf('\n', start) - start));
+        }
+
+        private static int CountOf(string text, string value)
+        {
+            return text.Split(value).Length - 1;
+        }
+
+        private static int FreePort()
+        {
+            using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+
+        private static void Equal<T>(T expected, T actual, string message)
+        {
+            if (!EqualityComparer<T>.Default.Equals(expected, actual))
+                throw new InvalidOperationException(message + " Expected: " + expected + ", actual: " + actual + ".");
+        }
+
+        private static void True(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException(message);
+        }
+
+        private static void Contains(string text, string expected, string message)
+        {
+            True(text != null && text.Contains(expected, StringComparison.Ordinal), message + " Actual: " + text);
+        }
+
+        private static void DoesNotContain(string text, string unexpected, string message)
+        {
+            True(text == null || !text.Contains(unexpected, StringComparison.Ordinal), message);
+        }
+
+        #endregion
+    }
+}

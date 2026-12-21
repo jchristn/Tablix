@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useNavigate } from 'react-router-dom';
-import { apiFetch } from '../api/client';
+import { apiFetch, apiFetchLong } from '../api/client';
 import ClipboardButton from '../components/ClipboardButton';
 import { translateTooltip } from '../i18n';
-import type { AmbiguitySignal, ChatMessageRequest, ChatOptionsResponse, ChatPromptPreviewResponse, ChatRequest, ChatResponseResult, ChatStreamEvent, ChatTelemetry, ChatToolCall, DatabaseDetail, SettingsReadResponse, VerifiedAnswer } from '../types';
+import type { AmbiguitySignal, ChatMessageRequest, ChatOptionsResponse, ChatPromptPreviewResponse, ChatRequest, ChatResponseResult, ChatStreamEvent, ChatTelemetry, ChatToolCall, DatabaseDetail, ModelLoadResponse, SettingsReadResponse, VerifiedAnswer } from '../types';
 
 interface ChatUiMessage {
   Id: string;
@@ -19,6 +19,12 @@ interface ChatUiMessage {
   CapabilityNotice: string | null;
   LocalOnly?: boolean;
   PromptPreview?: ChatPromptPreviewResponse | null;
+}
+
+interface ModelLoadState {
+  ProviderId: string;
+  State: 'loading' | 'ready' | 'failed';
+  Error: string | null;
 }
 
 interface ParsedSseFrame {
@@ -60,6 +66,8 @@ export default function ChatPage() {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [modelLoad, setModelLoad] = useState<ModelLoadState | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => { loadOptions(); }, []);
   useLayoutEffect(() => { scrollTranscriptToBottom(); }, [messages]);
@@ -102,6 +110,17 @@ export default function ChatPage() {
     () => options?.Databases.find(database => database.Id === databaseId) || null,
     [options, databaseId]
   );
+
+  // Selecting a model loads it right away, so the first question does not wait for that. Only Ollama can do this.
+  const loadableProviderId = selectedProvider?.Type === 'Ollama' ? selectedProvider.Id : '';
+  useEffect(() => {
+    if (!loadableProviderId) return;
+    const controller = new AbortController();
+    void loadModel(loadableProviderId, controller.signal);
+    return () => controller.abort();
+  }, [loadableProviderId, loadAttempt]);
+
+  const modelLoadState = modelLoad?.ProviderId === loadableProviderId ? modelLoad : null;
   const slashCommandQuery = getSlashCommandQuery(input);
   const filteredSlashCommands = useMemo(
     () => slashCommandQuery
@@ -109,6 +128,26 @@ export default function ChatPage() {
       : [],
     [slashCommandQuery]
   );
+
+  async function loadModel(id: string, signal: AbortSignal) {
+    setModelLoad({ ProviderId: id, State: 'loading', Error: null });
+    let failure: string | null = null;
+    try {
+      const response = await apiFetchLong(`/v1/model/${id}/load`, { method: 'POST', signal });
+      if (response.ok) {
+        const result: ModelLoadResponse = await response.json();
+        if (!result.Success) failure = result.Error || result.Message || 'The model could not be loaded.';
+      } else {
+        failure = 'The model could not be loaded.';
+      }
+    } catch {
+      failure = 'Could not connect to server.';
+    }
+
+    // Another model was selected, or the page was left.
+    if (signal.aborted) return;
+    setModelLoad({ ProviderId: id, State: failure ? 'failed' : 'ready', Error: failure });
+  }
 
   async function loadOptions() {
     try {
@@ -229,7 +268,7 @@ export default function ChatPage() {
 
   async function sendNonStreaming(request: ChatRequest, assistantId: string, signal: AbortSignal) {
     try {
-      const response = await apiFetch('/v1/chat', {
+      const response = await apiFetchLong('/v1/chat', {
         method: 'POST',
         body: JSON.stringify(request),
         signal,
@@ -274,6 +313,7 @@ export default function ChatPage() {
       const decoder = new TextDecoder();
       let buffer = '';
       let doneReading = false;
+      let finished = false;
 
       while (!doneReading) {
         const result = await reader.read();
@@ -282,13 +322,12 @@ export default function ChatPage() {
           buffer += decoder.decode(result.value, { stream: !doneReading });
           const frames = buffer.split('\n\n');
           buffer = frames.pop() || '';
-          await handleStreamFrames(frames, assistantId);
+          finished = await handleStreamFrames(frames, assistantId) || finished;
         }
       }
 
-      if (buffer.trim()) {
-        handleStreamFrame(buffer, assistantId);
-      }
+      if (buffer.trim()) finished = handleStreamFrame(buffer, assistantId) || finished;
+      if (!finished) failAssistant(assistantId, 'The connection closed before the response finished.');
     } catch (ex) {
       if (isAbortError(ex)) {
         stopAssistant(assistantId);
@@ -298,18 +337,22 @@ export default function ChatPage() {
     }
   }
 
+  /** Returns whether one of the frames ends the response. */
   async function handleStreamFrames(frames: string[], assistantId: string) {
+    let finished = false;
     for (let index = 0; index < frames.length; index++) {
-      handleStreamFrame(frames[index], assistantId);
+      finished = handleStreamFrame(frames[index], assistantId) || finished;
       if (frames.length <= 8 || (index + 1) % 4 === 0) {
         await yieldToBrowser();
       }
     }
+
+    return finished;
   }
 
   function handleStreamFrame(frame: string, assistantId: string) {
     const parsed = parseSseFrame(frame);
-    if (!parsed.data) return;
+    if (!parsed.data) return false;
 
     const event: ChatStreamEvent = JSON.parse(parsed.data);
     if (event.EventType === 'token' && event.Delta) {
@@ -327,6 +370,8 @@ export default function ChatPage() {
     } else if (event.EventType === 'error') {
       failAssistant(assistantId, event.Error || 'Chat stream failed.');
     }
+
+    return event.EventType === 'completed' || event.EventType === 'error';
   }
 
   function parseSseFrame(frame: string): ParsedSseFrame {
@@ -612,6 +657,18 @@ export default function ChatPage() {
             <span>{selectedProvider.Endpoint}</span>
             <span>{selectedProvider.HasApiKey ? 'API key configured' : 'No API key'}</span>
             <span>{selectedProvider.UseNativeToolCalls ? 'Native tools' : 'Server fallback'}</span>
+            {modelLoadState && (
+              <span className={`model-load-state ${modelLoadState.State}`} role="status">
+                {modelLoadState.State === 'loading' ? 'Loading model...' : modelLoadState.State === 'ready' ? 'Model loaded' : 'Model not loaded'}
+              </span>
+            )}
+          </div>
+        )}
+
+        {modelLoadState?.State === 'failed' && (
+          <div className="chat-capability-notice model-load-error">
+            <span className="error-text">{modelLoadState.Error}</span>
+            <button type="button" className="btn-secondary compact-button" onClick={() => setLoadAttempt(previous => previous + 1)}>Retry</button>
           </div>
         )}
 

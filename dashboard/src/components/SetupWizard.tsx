@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { apiFetch } from '../api/client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch, apiFetchLong } from '../api/client';
 import { translateTooltip } from '../i18n';
+import { formatElapsed } from '../utils/format';
+import { createTableContextDrafts, mergeTableContextDrafts } from '../utils/tableContextDrafts';
+import { useTableSort } from '../utils/tableSort';
+import RefreshButton from './RefreshButton';
+import SortHeader from './SortHeader';
+import StatusModal from './StatusModal';
 import type {
   BuildContextResponse,
   BuildTableContextResponse,
@@ -11,6 +17,7 @@ import type {
   ModelProviderUpdate,
   ProviderConnectivityTestResponse,
   SetupStateRead,
+  TableDetail,
 } from '../types';
 
 const steps = ['provider', 'database', 'crawl', 'database-context', 'table-context', 'complete'];
@@ -50,6 +57,10 @@ export default function SetupWizard() {
   const [busy, setBusy] = useState(false);
   const [providerTesting, setProviderTesting] = useState(false);
   const [error, setError] = useState('');
+  const [refreshingTables, setRefreshingTables] = useState(false);
+  const contextTables = useMemo(() => detail?.Tables || [], [detail]);
+  const { Rows: sortedContextTables, Sort: contextSort, OnSort: onContextSort } = useTableSort(contextTables, contextSortValue);
+  const testOutcome = providerTest || databaseTest;
   const crawlLogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => { loadSetupState(); }, []);
@@ -93,7 +104,7 @@ export default function SetupWizard() {
     setProviderTesting(true);
     setError('');
     try {
-      const response = await apiFetch('/v1/model/test', {
+      const response = await apiFetchLong('/v1/model/test', {
         method: 'POST',
         body: JSON.stringify({ Provider: provider }),
       });
@@ -201,7 +212,7 @@ export default function SetupWizard() {
     setBusy(true);
     setError('');
     try {
-      const response = await apiFetch(`/v1/database/${database.Id}/context/build`, {
+      const response = await apiFetchLong(`/v1/database/${database.Id}/context/build`, {
         method: 'POST',
         body: JSON.stringify({ ProviderId: provider.Id, Prompt: defaultContextPrompt() }),
       });
@@ -276,7 +287,7 @@ export default function SetupWizard() {
       while (nextIndex < tableIds.length) {
         const tableId = tableIds[nextIndex];
         nextIndex++;
-        const response = await apiFetch(`/v1/database/${database.Id}/table-context/${tableId}/build`, {
+        const response = await apiFetchLong(`/v1/database/${database.Id}/table-context/${tableId}/build`, {
           method: 'POST',
           body: JSON.stringify({
             ProviderId: provider.Id,
@@ -400,6 +411,21 @@ export default function SetupWizard() {
     };
   }
 
+  async function refreshTables() {
+    setRefreshingTables(true);
+    try {
+      const response = await apiFetch(`/v1/database/${database.Id}`);
+      if (!response.ok) throw new Error('Failed to load database tables.');
+      const latest: DatabaseDetail = await response.json();
+      setTableContexts(drafts => mergeTableContextDrafts(detail, drafts, latest));
+      setDetail(latest);
+    } catch (ex) {
+      setError(ex instanceof Error ? ex.message : 'Could not connect to server.');
+    } finally {
+      setRefreshingTables(false);
+    }
+  }
+
   if (!visible) return null;
 
   const step = steps[stepIndex];
@@ -444,7 +470,6 @@ export default function SetupWizard() {
               <label className="toggle-row settings-toggle" title={translateTooltip('models.supportsTools')}><input title={translateTooltip('models.supportsTools')} type="checkbox" checked={provider.SupportsNativeToolCalls} onChange={event => updateProviderSupportsNativeTools(event.target.checked)} /><span>Supports native tools</span></label>
               <label className="toggle-row settings-toggle" title={translateTooltip('models.useTools')}><input title={translateTooltip('models.useTools')} type="checkbox" checked={provider.UseNativeToolCalls} disabled={!provider.SupportsNativeToolCalls} onChange={event => setProvider(previous => ({ ...previous, UseNativeToolCalls: event.target.checked }))} /><span>Use native tools</span></label>
             </div>
-            <TestResult result={providerTest} />
           </section>
         )}
 
@@ -494,7 +519,6 @@ export default function SetupWizard() {
                 ))}
               </div>
             </div>
-            <TestResult result={databaseTest} />
           </section>
         )}
 
@@ -522,16 +546,20 @@ export default function SetupWizard() {
               <label>Generation Instructions</label>
               <textarea rows={4} value={tableContextPrompt} onChange={event => setTableContextPrompt(event.target.value)} />
             </div>
+            <div className="setup-table-context-tools">
+              <span className="muted-text">Tables: {contextTables.length}</span>
+              <RefreshButton OnRefresh={refreshTables} Busy={refreshingTables} Disabled={busy} />
+            </div>
             <div className="setup-table-contexts" role="region" aria-label="Table contexts">
               <table className="setup-table-context-table">
                 <thead>
                   <tr>
-                    <th>Table</th>
-                    <th>Context</th>
+                    <SortHeader Column="Table" Sort={contextSort} OnSort={onContextSort}>Table</SortHeader>
+                    <SortHeader Column="Context" Sort={contextSort} OnSort={onContextSort}>Context</SortHeader>
                   </tr>
                 </thead>
                 <tbody>
-                  {(detail?.Tables || []).map(table => (
+                  {sortedContextTables.map(table => (
                     <tr key={table.TableId || table.TableName}>
                       <td className="setup-table-context-name">
                         <span>{table.SchemaName}</span>
@@ -581,9 +609,25 @@ export default function SetupWizard() {
             </div>
           </div>
         )}
+
+        <StatusModal
+          Open={testOutcome != null}
+          Tone={testOutcome?.Success ? 'success' : 'error'}
+          Title={step === 'provider'
+            ? testOutcome?.Success ? 'Provider test succeeded' : 'Provider test failed'
+            : testOutcome?.Success ? 'Connection test succeeded' : 'Connection test failed'}
+          Message={testOutcome?.Message || testOutcome?.Error}
+          Facts={testOutcome ? [{ Label: 'Elapsed', Value: formatElapsed(testOutcome.TotalMs) }] : []}
+          OnClose={() => { setProviderTest(null); setDatabaseTest(null); }}
+        />
       </div>
     </div>
   );
+}
+
+// Sorts on the saved context, so rows do not move while their text is being edited.
+function contextSortValue(table: TableDetail, key: string) {
+  return key === 'Context' ? table.Context : `${table.SchemaName}.${table.TableName}`;
 }
 
 function Field({ label, tooltipKey, children }: { label: string; tooltipKey?: string; children: React.ReactNode }) {
@@ -673,11 +717,6 @@ function createProviderDefaults(type: string): ModelProviderUpdate {
   };
 }
 
-function TestResult({ result }: { result: ProviderConnectivityTestResponse | DatabaseConnectivityTestResponse | null }) {
-  if (!result) return null;
-  return <p className={result.Success ? 'muted-text' : 'error-text'}>{result.Message || result.Error}</p>;
-}
-
 function CloseIcon() {
   return (
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -722,14 +761,6 @@ async function readJsonResponse<T>(response: Response, fallback: string): Promis
   const stripped = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
   const status = response.status > 0 ? `${response.status} ${response.statusText}`.trim() : 'request failed';
   throw new Error(stripped ? `${fallback} ${status}: ${stripped}` : `${fallback} ${status}.`);
-}
-
-function createTableContextDrafts(detail: DatabaseDetail) {
-  const drafts: Record<string, string> = {};
-  detail.Tables.forEach(table => {
-    if (table.TableId) drafts[table.TableId] = table.Context || '';
-  });
-  return drafts;
 }
 
 function defaultContextPrompt() {

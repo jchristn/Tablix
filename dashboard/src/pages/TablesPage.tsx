@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiFetch } from '../api/client';
+import { apiFetch, apiFetchLong } from '../api/client';
 import ButtonBusyContent from '../components/ButtonBusyContent';
 import RecordViewModal, { isInteractiveRowClick, type RecordViewRow } from '../components/RecordViewModal';
+import RefreshButton from '../components/RefreshButton';
+import SortHeader from '../components/SortHeader';
+import StatusModal from '../components/StatusModal';
+import TableDetailSections from '../components/TableDetailSections';
+import { useTableSort } from '../utils/tableSort';
 import type {
   BuildTableContextResponse,
   ChatOptionsResponse,
@@ -23,7 +28,7 @@ export default function TablesPage() {
   const [buildingAll, setBuildingAll] = useState(false);
   const [buildingTableIds, setBuildingTableIds] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [buildResult, setBuildResult] = useState<BuildResult | null>(null);
   const [viewTable, setViewTable] = useState<TableDetail | null>(null);
 
   useEffect(() => { loadOptions(); }, []);
@@ -41,7 +46,8 @@ export default function TablesPage() {
     [options, providerId]
   );
 
-  const tables = detail?.Tables || [];
+  const tables = useMemo(() => detail?.Tables || [], [detail]);
+  const { Rows: sortedTables, Sort: sort, OnSort: onSort } = useTableSort(tables, tableSortValue);
   const tableIds = tables.map(table => table.TableId).filter((tableId): tableId is string => Boolean(tableId));
   const busy = buildingAll || buildingTableIds.size > 0;
   const canBuild = Boolean(detail?.IsCrawled && providerId && prompt.trim() && tableIds.length > 0);
@@ -72,7 +78,6 @@ export default function TablesPage() {
   async function loadDetail(id: string) {
     setLoadingDetail(true);
     setError('');
-    setMessage('');
 
     try {
       const response = await apiFetch(`/v1/database/${id}`);
@@ -99,7 +104,7 @@ export default function TablesPage() {
   async function buildOneTableContext(tableId: string) {
     if (!detail) throw new Error('No database selected.');
 
-    const response = await apiFetch(`/v1/database/${detail.DatabaseId}/table-context/${tableId}/build`, {
+    const response = await apiFetchLong(`/v1/database/${detail.DatabaseId}/table-context/${tableId}/build`, {
       method: 'POST',
       body: JSON.stringify({
         ProviderId: providerId || null,
@@ -125,14 +130,12 @@ export default function TablesPage() {
   async function buildTableContext(table: TableDetail) {
     if (!table.TableId || !canBuild) return;
 
-    setError('');
-    setMessage('');
     markTableBuilding(table.TableId, true);
     try {
       await buildOneTableContext(table.TableId);
-      setMessage(`Context built for ${table.SchemaName}.${table.TableName}.`);
+      setBuildResult({ Success: true, Table: `${table.SchemaName}.${table.TableName}`, Message: 'The new context is saved.', Failures: [] });
     } catch (ex) {
-      setError(ex instanceof Error ? ex.message : 'Table context generation failed.');
+      setBuildResult({ Success: false, Table: `${table.SchemaName}.${table.TableName}`, Message: ex instanceof Error ? ex.message : 'Table context generation failed.', Failures: [] });
     } finally {
       markTableBuilding(table.TableId, false);
     }
@@ -142,8 +145,6 @@ export default function TablesPage() {
     if (!canBuild || !detail) return;
 
     setBuildingAll(true);
-    setError('');
-    setMessage('');
 
     const failures: string[] = [];
     let completed = 0;
@@ -174,11 +175,14 @@ export default function TablesPage() {
       const workerCount = Math.min(concurrency, Math.max(tableIds.length, 1));
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
-      if (failures.length > 0) {
-        setError(`Built context for ${completed} table(s); failed for ${failures.join(', ')}.`);
-      } else {
-        setMessage(`Built context for ${completed} table(s).`);
-      }
+      setBuildResult({
+        Success: failures.length === 0,
+        Table: null,
+        Message: failures.length > 0
+          ? `Built context for ${completed} table(s); ${failures.length} failed.`
+          : `Built context for ${completed} table(s).`,
+        Failures: failures,
+      });
     } finally {
       setBuildingAll(false);
     }
@@ -231,9 +235,6 @@ export default function TablesPage() {
       { Label: 'Schema', Value: table.SchemaName },
       { Label: 'Table', Value: table.TableName },
       { Label: 'Table ID', Value: table.TableId },
-      { Label: 'Columns', Value: table.Columns.length },
-      { Label: 'Relationships', Value: table.ForeignKeys.length },
-      { Label: 'Indexes', Value: table.Indexes.length },
       { Label: 'Context', Value: table.Context },
     ];
   }
@@ -290,18 +291,15 @@ export default function TablesPage() {
           <p className="error-text">No model providers configured.</p>
         )}
         {error && <p className="error-text">{error}</p>}
-        {message && <p className="muted-text">{message}</p>}
       </div>
 
       <div className="card">
         <div className="table-list-header">
           <h3 title="Tables discovered during the latest successful crawl">Tables ({tables.length})</h3>
-          <button className="btn-secondary compact-button" onClick={() => databaseId && loadDetail(databaseId)} disabled={busy || loadingDetail}>
-            {loadingDetail ? 'Loading...' : 'Refresh'}
-          </button>
+          <RefreshButton OnRefresh={() => loadDetail(databaseId)} Busy={loadingDetail} Disabled={busy || !databaseId} />
         </div>
 
-        {loadingDetail ? (
+        {loadingDetail && detail?.DatabaseId !== databaseId ? (
           <p className="muted-text">Loading...</p>
         ) : tables.length === 0 ? (
           <p className="muted-text">No tables found for the selected database.</p>
@@ -310,17 +308,17 @@ export default function TablesPage() {
             <table className="tables-page-table">
               <thead>
                 <tr>
-                  <th>Schema</th>
-                  <th>Table</th>
-                  <th>Columns</th>
-                  <th>Relationships</th>
-                  <th>Indexes</th>
-                  <th>Context</th>
+                  <SortHeader Column="Schema" Sort={sort} OnSort={onSort}>Schema</SortHeader>
+                  <SortHeader Column="Table" Sort={sort} OnSort={onSort}>Table</SortHeader>
+                  <SortHeader Column="Columns" Sort={sort} OnSort={onSort}>Columns</SortHeader>
+                  <SortHeader Column="Relationships" Sort={sort} OnSort={onSort}>Relationships</SortHeader>
+                  <SortHeader Column="Indexes" Sort={sort} OnSort={onSort}>Indexes</SortHeader>
+                  <SortHeader Column="Context" Sort={sort} OnSort={onSort}>Context</SortHeader>
                   <th className="actions-column">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {tables.map(table => {
+                {sortedTables.map(table => {
                   const rowKey = table.TableId || `${table.SchemaName}.${table.TableName}`;
                   const rowBuilding = Boolean(table.TableId && buildingTableIds.has(table.TableId));
                   return (
@@ -357,6 +355,7 @@ export default function TablesPage() {
         Title={viewTable ? `${viewTable.SchemaName}.${viewTable.TableName}` : 'Table'}
         Subtitle={detail ? detail.Name || detail.DatabaseName || detail.DatabaseId : null}
         Rows={viewTable ? tableRows(viewTable) : []}
+        Size="full"
         OnClose={() => setViewTable(null)}
         Actions={viewTable?.TableId ? (
           <button
@@ -369,9 +368,44 @@ export default function TablesPage() {
             <ButtonBusyContent Busy={buildingTableIds.has(viewTable.TableId)} Label="Build Context" BusyLabel="Building table context" />
           </button>
         ) : null}
-      />
+      >
+        {viewTable && <TableDetailSections Table={viewTable} />}
+      </RecordViewModal>
+
+      <StatusModal
+        Open={buildResult != null}
+        Tone={buildResult?.Success ? 'success' : 'error'}
+        Title={buildResult?.Success ? 'Context built' : 'Context build failed'}
+        Subtitle={buildResult?.Table}
+        Message={buildResult?.Message}
+        OnClose={() => setBuildResult(null)}
+      >
+        {buildResult && buildResult.Failures.length > 0 ? (
+          <ul className="status-modal-list">
+            {buildResult.Failures.map(failure => <li key={failure}>{failure}</li>)}
+          </ul>
+        ) : null}
+      </StatusModal>
     </div>
   );
+}
+
+interface BuildResult {
+  Success: boolean;
+  Table: string | null;
+  Message: string;
+  Failures: string[];
+}
+
+function tableSortValue(table: TableDetail, key: string) {
+  switch (key) {
+    case 'Schema': return table.SchemaName;
+    case 'Columns': return table.Columns.length;
+    case 'Relationships': return table.ForeignKeys.length;
+    case 'Indexes': return table.Indexes.length;
+    case 'Context': return table.Context;
+    default: return table.TableName;
+  }
 }
 
 function defaultTableContextPrompt() {
